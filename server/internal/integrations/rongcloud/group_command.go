@@ -234,7 +234,11 @@ func (h *systemHandler) announceMemberRemoved(ctx context.Context, ownerID, grou
 		targetName = memberID
 	}
 
-	// 1) 被移除者本人：私聊。文案也按「你」的视角写，老端读到就是一句清楚的人话。
+	// 1) 被移除者本人：私聊。文案按「你」的视角写，老端读到就是一句清楚的人话。
+	//
+	// 发送者刻意用平台系统账号而不是群主：web 会话列表会过滤来自 system 的会话
+	// （isSystemAccount），否则 A 的会话列表会凭空多出一条「和群主的私聊」。
+	// 新版 web 仍从消息里的 __group_notice__ 信封认出它，把通知落回那条群会话。
 	selfText := fmt.Sprintf("您已被 %s 移出群聊", operatorName)
 	selfContent := encodeGroupNoticeTextContent(selfText, groupNoticeEnvelope{
 		Kind:         "removed_self",
@@ -242,7 +246,7 @@ func (h *systemHandler) announceMemberRemoved(ctx context.Context, ownerID, grou
 		OperatorID:   ownerID,
 		OperatorName: operatorName,
 	})
-	if _, err := h.client.sendPrivateMessage(ctx, ownerID, memberID, objectNameText, selfContent); err != nil {
+	if _, err := h.client.sendPrivateMessage(ctx, "system", memberID, objectNameText, selfContent); err != nil {
 		h.logger.Warn("rongcloud: member removed self notice failed",
 			"group_id", groupID, "member_id", memberID, "error", err)
 	}

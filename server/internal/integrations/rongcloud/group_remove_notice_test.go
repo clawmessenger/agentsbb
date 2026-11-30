@@ -32,8 +32,10 @@ func TestGroupRemoveMemberPublishesSystemNotices(t *testing.T) {
 			if call["toUserId"] != "user-8" {
 				t.Errorf("removed_self private notice toUserId = %q, want the removed member", call["toUserId"])
 			}
-			if call["fromUserId"] != "user-7" {
-				t.Errorf("removed_self private notice fromUserId = %q, want the owner", call["fromUserId"])
+			// 发送者用系统账号：web 会话列表会过滤 system，避免被移除者会话列表
+			// 凭空多出一条「和群主的私聊」；通知靠消息里的信封认出并落回群会话。
+			if call["fromUserId"] != "system" {
+				t.Errorf("removed_self private notice fromUserId = %q, want system", call["fromUserId"])
 			}
 		}
 	}
