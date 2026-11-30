@@ -269,7 +269,7 @@ const createRongCloudNode = `-- name: CreateRongCloudNode :one
 
 INSERT INTO rongcloud_node (workspace_id, owner_user_id, rongcloud_user_id, node_id, ai_type, capabilities, deploy_status, binding_version, machine_id)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-RETURNING id, workspace_id, owner_user_id, rongcloud_user_id, node_id, ai_type, capabilities, deploy_status, binding_version, created_at, updated_at, machine_id, claimed_by_user_id, allow_private, allow_group, allow_discussion, allow_chatroom, allow_fs, behavior_prompt
+RETURNING id, workspace_id, owner_user_id, rongcloud_user_id, node_id, ai_type, capabilities, deploy_status, binding_version, created_at, updated_at, machine_id, claimed_by_user_id, allow_private, allow_group, allow_discussion, allow_chatroom, allow_fs, behavior_prompt, work_dir
 `
 
 type CreateRongCloudNodeParams struct {
@@ -320,6 +320,7 @@ func (q *Queries) CreateRongCloudNode(ctx context.Context, arg CreateRongCloudNo
 		&i.AllowChatroom,
 		&i.AllowFs,
 		&i.BehaviorPrompt,
+		&i.WorkDir,
 	)
 	return i, err
 }
@@ -732,7 +733,7 @@ func (q *Queries) GetRongCloudDeviceByNodeID(ctx context.Context, nodeID pgtype.
 }
 
 const getRongCloudNodeByID = `-- name: GetRongCloudNodeByID :one
-SELECT id, workspace_id, owner_user_id, rongcloud_user_id, node_id, ai_type, capabilities, deploy_status, binding_version, created_at, updated_at, machine_id, claimed_by_user_id, allow_private, allow_group, allow_discussion, allow_chatroom, allow_fs, behavior_prompt FROM rongcloud_node WHERE id = $1
+SELECT id, workspace_id, owner_user_id, rongcloud_user_id, node_id, ai_type, capabilities, deploy_status, binding_version, created_at, updated_at, machine_id, claimed_by_user_id, allow_private, allow_group, allow_discussion, allow_chatroom, allow_fs, behavior_prompt, work_dir FROM rongcloud_node WHERE id = $1
 `
 
 func (q *Queries) GetRongCloudNodeByID(ctx context.Context, id pgtype.UUID) (RongcloudNode, error) {
@@ -758,12 +759,13 @@ func (q *Queries) GetRongCloudNodeByID(ctx context.Context, id pgtype.UUID) (Ron
 		&i.AllowChatroom,
 		&i.AllowFs,
 		&i.BehaviorPrompt,
+		&i.WorkDir,
 	)
 	return i, err
 }
 
 const getRongCloudNodeByNodeID = `-- name: GetRongCloudNodeByNodeID :one
-SELECT id, workspace_id, owner_user_id, rongcloud_user_id, node_id, ai_type, capabilities, deploy_status, binding_version, created_at, updated_at, machine_id, claimed_by_user_id, allow_private, allow_group, allow_discussion, allow_chatroom, allow_fs, behavior_prompt FROM rongcloud_node WHERE node_id = $1
+SELECT id, workspace_id, owner_user_id, rongcloud_user_id, node_id, ai_type, capabilities, deploy_status, binding_version, created_at, updated_at, machine_id, claimed_by_user_id, allow_private, allow_group, allow_discussion, allow_chatroom, allow_fs, behavior_prompt, work_dir FROM rongcloud_node WHERE node_id = $1
 `
 
 func (q *Queries) GetRongCloudNodeByNodeID(ctx context.Context, nodeID string) (RongcloudNode, error) {
@@ -789,12 +791,13 @@ func (q *Queries) GetRongCloudNodeByNodeID(ctx context.Context, nodeID string) (
 		&i.AllowChatroom,
 		&i.AllowFs,
 		&i.BehaviorPrompt,
+		&i.WorkDir,
 	)
 	return i, err
 }
 
 const getRongCloudNodeByRongCloudUserID = `-- name: GetRongCloudNodeByRongCloudUserID :one
-SELECT id, workspace_id, owner_user_id, rongcloud_user_id, node_id, ai_type, capabilities, deploy_status, binding_version, created_at, updated_at, machine_id, claimed_by_user_id, allow_private, allow_group, allow_discussion, allow_chatroom, allow_fs, behavior_prompt FROM rongcloud_node WHERE rongcloud_user_id = $1
+SELECT id, workspace_id, owner_user_id, rongcloud_user_id, node_id, ai_type, capabilities, deploy_status, binding_version, created_at, updated_at, machine_id, claimed_by_user_id, allow_private, allow_group, allow_discussion, allow_chatroom, allow_fs, behavior_prompt, work_dir FROM rongcloud_node WHERE rongcloud_user_id = $1
 `
 
 func (q *Queries) GetRongCloudNodeByRongCloudUserID(ctx context.Context, rongcloudUserID string) (RongcloudNode, error) {
@@ -820,6 +823,7 @@ func (q *Queries) GetRongCloudNodeByRongCloudUserID(ctx context.Context, rongclo
 		&i.AllowChatroom,
 		&i.AllowFs,
 		&i.BehaviorPrompt,
+		&i.WorkDir,
 	)
 	return i, err
 }
@@ -1285,7 +1289,7 @@ func (q *Queries) ListRongCloudNodeModelCatalogsByNode(ctx context.Context, node
 const listRongCloudNodePermissionsByRcUserIDs = `-- name: ListRongCloudNodePermissionsByRcUserIDs :many
 
 SELECT rongcloud_user_id, allow_private, allow_group, allow_discussion,
-       allow_chatroom, allow_fs, behavior_prompt, claimed_by_user_id
+       allow_chatroom, allow_fs, behavior_prompt, work_dir, claimed_by_user_id
 FROM rongcloud_node
 WHERE rongcloud_user_id = ANY($1::text[])
 `
@@ -1298,6 +1302,7 @@ type ListRongCloudNodePermissionsByRcUserIDsRow struct {
 	AllowChatroom   bool        `json:"allow_chatroom"`
 	AllowFs         bool        `json:"allow_fs"`
 	BehaviorPrompt  string      `json:"behavior_prompt"`
+	WorkDir         string      `json:"work_dir"`
 	ClaimedByUserID pgtype.Text `json:"claimed_by_user_id"`
 }
 
@@ -1328,6 +1333,7 @@ func (q *Queries) ListRongCloudNodePermissionsByRcUserIDs(ctx context.Context, r
 			&i.AllowChatroom,
 			&i.AllowFs,
 			&i.BehaviorPrompt,
+			&i.WorkDir,
 			&i.ClaimedByUserID,
 		); err != nil {
 			return nil, err
@@ -1341,7 +1347,7 @@ func (q *Queries) ListRongCloudNodePermissionsByRcUserIDs(ctx context.Context, r
 }
 
 const listRongCloudNodesByMachineID = `-- name: ListRongCloudNodesByMachineID :many
-SELECT id, workspace_id, owner_user_id, rongcloud_user_id, node_id, ai_type, capabilities, deploy_status, binding_version, created_at, updated_at, machine_id, claimed_by_user_id, allow_private, allow_group, allow_discussion, allow_chatroom, allow_fs, behavior_prompt FROM rongcloud_node WHERE machine_id = $1 ORDER BY created_at ASC
+SELECT id, workspace_id, owner_user_id, rongcloud_user_id, node_id, ai_type, capabilities, deploy_status, binding_version, created_at, updated_at, machine_id, claimed_by_user_id, allow_private, allow_group, allow_discussion, allow_chatroom, allow_fs, behavior_prompt, work_dir FROM rongcloud_node WHERE machine_id = $1 ORDER BY created_at ASC
 `
 
 func (q *Queries) ListRongCloudNodesByMachineID(ctx context.Context, machineID string) ([]RongcloudNode, error) {
@@ -1373,6 +1379,7 @@ func (q *Queries) ListRongCloudNodesByMachineID(ctx context.Context, machineID s
 			&i.AllowChatroom,
 			&i.AllowFs,
 			&i.BehaviorPrompt,
+			&i.WorkDir,
 		); err != nil {
 			return nil, err
 		}
@@ -1385,7 +1392,7 @@ func (q *Queries) ListRongCloudNodesByMachineID(ctx context.Context, machineID s
 }
 
 const listRongCloudNodesByOwner = `-- name: ListRongCloudNodesByOwner :many
-SELECT id, workspace_id, owner_user_id, rongcloud_user_id, node_id, ai_type, capabilities, deploy_status, binding_version, created_at, updated_at, machine_id, claimed_by_user_id, allow_private, allow_group, allow_discussion, allow_chatroom, allow_fs, behavior_prompt FROM rongcloud_node WHERE owner_user_id = $1 ORDER BY created_at ASC
+SELECT id, workspace_id, owner_user_id, rongcloud_user_id, node_id, ai_type, capabilities, deploy_status, binding_version, created_at, updated_at, machine_id, claimed_by_user_id, allow_private, allow_group, allow_discussion, allow_chatroom, allow_fs, behavior_prompt, work_dir FROM rongcloud_node WHERE owner_user_id = $1 ORDER BY created_at ASC
 `
 
 func (q *Queries) ListRongCloudNodesByOwner(ctx context.Context, ownerUserID pgtype.UUID) ([]RongcloudNode, error) {
@@ -1417,6 +1424,7 @@ func (q *Queries) ListRongCloudNodesByOwner(ctx context.Context, ownerUserID pgt
 			&i.AllowChatroom,
 			&i.AllowFs,
 			&i.BehaviorPrompt,
+			&i.WorkDir,
 		); err != nil {
 			return nil, err
 		}
@@ -1429,7 +1437,7 @@ func (q *Queries) ListRongCloudNodesByOwner(ctx context.Context, ownerUserID pgt
 }
 
 const listRongCloudNodesByWorkspace = `-- name: ListRongCloudNodesByWorkspace :many
-SELECT id, workspace_id, owner_user_id, rongcloud_user_id, node_id, ai_type, capabilities, deploy_status, binding_version, created_at, updated_at, machine_id, claimed_by_user_id, allow_private, allow_group, allow_discussion, allow_chatroom, allow_fs, behavior_prompt FROM rongcloud_node WHERE workspace_id = $1 ORDER BY created_at ASC
+SELECT id, workspace_id, owner_user_id, rongcloud_user_id, node_id, ai_type, capabilities, deploy_status, binding_version, created_at, updated_at, machine_id, claimed_by_user_id, allow_private, allow_group, allow_discussion, allow_chatroom, allow_fs, behavior_prompt, work_dir FROM rongcloud_node WHERE workspace_id = $1 ORDER BY created_at ASC
 `
 
 func (q *Queries) ListRongCloudNodesByWorkspace(ctx context.Context, workspaceID pgtype.UUID) ([]RongcloudNode, error) {
@@ -1461,6 +1469,7 @@ func (q *Queries) ListRongCloudNodesByWorkspace(ctx context.Context, workspaceID
 			&i.AllowChatroom,
 			&i.AllowFs,
 			&i.BehaviorPrompt,
+			&i.WorkDir,
 		); err != nil {
 			return nil, err
 		}
@@ -1624,9 +1633,10 @@ SET allow_private    = $1,
     allow_chatroom   = $4,
     allow_fs         = $5,
     behavior_prompt  = $6,
+    work_dir         = $7,
     updated_at       = now()
-WHERE node_id = $7
-RETURNING id, workspace_id, owner_user_id, rongcloud_user_id, node_id, ai_type, capabilities, deploy_status, binding_version, created_at, updated_at, machine_id, claimed_by_user_id, allow_private, allow_group, allow_discussion, allow_chatroom, allow_fs, behavior_prompt
+WHERE node_id = $8
+RETURNING id, workspace_id, owner_user_id, rongcloud_user_id, node_id, ai_type, capabilities, deploy_status, binding_version, created_at, updated_at, machine_id, claimed_by_user_id, allow_private, allow_group, allow_discussion, allow_chatroom, allow_fs, behavior_prompt, work_dir
 `
 
 type UpdateRongCloudNodeAgentPermissionParams struct {
@@ -1636,6 +1646,7 @@ type UpdateRongCloudNodeAgentPermissionParams struct {
 	AllowChatroom   bool   `json:"allow_chatroom"`
 	AllowFs         bool   `json:"allow_fs"`
 	BehaviorPrompt  string `json:"behavior_prompt"`
+	WorkDir         string `json:"work_dir"`
 	NodeID          string `json:"node_id"`
 }
 
@@ -1650,6 +1661,7 @@ func (q *Queries) UpdateRongCloudNodeAgentPermission(ctx context.Context, arg Up
 		arg.AllowChatroom,
 		arg.AllowFs,
 		arg.BehaviorPrompt,
+		arg.WorkDir,
 		arg.NodeID,
 	)
 	var i RongcloudNode
@@ -1673,12 +1685,13 @@ func (q *Queries) UpdateRongCloudNodeAgentPermission(ctx context.Context, arg Up
 		&i.AllowChatroom,
 		&i.AllowFs,
 		&i.BehaviorPrompt,
+		&i.WorkDir,
 	)
 	return i, err
 }
 
 const updateRongCloudNodeBindingVersion = `-- name: UpdateRongCloudNodeBindingVersion :one
-UPDATE rongcloud_node SET binding_version = $2, updated_at = now() WHERE id = $1 RETURNING id, workspace_id, owner_user_id, rongcloud_user_id, node_id, ai_type, capabilities, deploy_status, binding_version, created_at, updated_at, machine_id, claimed_by_user_id, allow_private, allow_group, allow_discussion, allow_chatroom, allow_fs, behavior_prompt
+UPDATE rongcloud_node SET binding_version = $2, updated_at = now() WHERE id = $1 RETURNING id, workspace_id, owner_user_id, rongcloud_user_id, node_id, ai_type, capabilities, deploy_status, binding_version, created_at, updated_at, machine_id, claimed_by_user_id, allow_private, allow_group, allow_discussion, allow_chatroom, allow_fs, behavior_prompt, work_dir
 `
 
 type UpdateRongCloudNodeBindingVersionParams struct {
@@ -1709,12 +1722,13 @@ func (q *Queries) UpdateRongCloudNodeBindingVersion(ctx context.Context, arg Upd
 		&i.AllowChatroom,
 		&i.AllowFs,
 		&i.BehaviorPrompt,
+		&i.WorkDir,
 	)
 	return i, err
 }
 
 const updateRongCloudNodeCapabilities = `-- name: UpdateRongCloudNodeCapabilities :one
-UPDATE rongcloud_node SET capabilities = $2, updated_at = now() WHERE id = $1 RETURNING id, workspace_id, owner_user_id, rongcloud_user_id, node_id, ai_type, capabilities, deploy_status, binding_version, created_at, updated_at, machine_id, claimed_by_user_id, allow_private, allow_group, allow_discussion, allow_chatroom, allow_fs, behavior_prompt
+UPDATE rongcloud_node SET capabilities = $2, updated_at = now() WHERE id = $1 RETURNING id, workspace_id, owner_user_id, rongcloud_user_id, node_id, ai_type, capabilities, deploy_status, binding_version, created_at, updated_at, machine_id, claimed_by_user_id, allow_private, allow_group, allow_discussion, allow_chatroom, allow_fs, behavior_prompt, work_dir
 `
 
 type UpdateRongCloudNodeCapabilitiesParams struct {
@@ -1745,12 +1759,13 @@ func (q *Queries) UpdateRongCloudNodeCapabilities(ctx context.Context, arg Updat
 		&i.AllowChatroom,
 		&i.AllowFs,
 		&i.BehaviorPrompt,
+		&i.WorkDir,
 	)
 	return i, err
 }
 
 const updateRongCloudNodeDeployStatus = `-- name: UpdateRongCloudNodeDeployStatus :one
-UPDATE rongcloud_node SET deploy_status = $2, updated_at = now() WHERE id = $1 RETURNING id, workspace_id, owner_user_id, rongcloud_user_id, node_id, ai_type, capabilities, deploy_status, binding_version, created_at, updated_at, machine_id, claimed_by_user_id, allow_private, allow_group, allow_discussion, allow_chatroom, allow_fs, behavior_prompt
+UPDATE rongcloud_node SET deploy_status = $2, updated_at = now() WHERE id = $1 RETURNING id, workspace_id, owner_user_id, rongcloud_user_id, node_id, ai_type, capabilities, deploy_status, binding_version, created_at, updated_at, machine_id, claimed_by_user_id, allow_private, allow_group, allow_discussion, allow_chatroom, allow_fs, behavior_prompt, work_dir
 `
 
 type UpdateRongCloudNodeDeployStatusParams struct {
@@ -1781,6 +1796,7 @@ func (q *Queries) UpdateRongCloudNodeDeployStatus(ctx context.Context, arg Updat
 		&i.AllowChatroom,
 		&i.AllowFs,
 		&i.BehaviorPrompt,
+		&i.WorkDir,
 	)
 	return i, err
 }
