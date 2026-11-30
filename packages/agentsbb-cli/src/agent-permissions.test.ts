@@ -17,6 +17,7 @@ import {
   permissionSignature,
   PERMISSION_FILE_ENV,
   sanitizeAgentId,
+  workDirFor,
   writeOpencodeBehaviorFile,
   writePermissionSnapshot,
   type PermissionSnapshot,
@@ -47,6 +48,7 @@ function snapshot(agents: Partial<PermissionSnapshot["agents"][number]>[], owner
       allowDiscussion: a.allowDiscussion,
       allowChatroom: a.allowChatroom,
       allowFs: a.allowFs,
+      workDir: a.workDir,
     })),
     updatedAt: 1_700_000_000_000,
   };
@@ -69,6 +71,7 @@ describe("parseControlPermissions", () => {
           allowChatroom: true,
           allowFs: false,
           behaviorPrompt: "每句话都要简短。",
+          workDir: "D:\\工作\\虾说",
         }],
       },
     }, 5);
@@ -83,6 +86,7 @@ describe("parseControlPermissions", () => {
       allowChatroom: true,
       allowFs: false,
       behaviorPrompt: "每句话都要简短。",
+      workDir: "D:\\工作\\虾说",
       version: 3,
     });
   });
@@ -90,12 +94,13 @@ describe("parseControlPermissions", () => {
   it("顶层直出与 snake_case 也认（服务端 tag 换风格不该整份失效）", () => {
     const parsed = parseControlPermissions({
       owner_user_id: OWNER,
-      agents: [{ agent: "kimi", node_id: "n2", allow_private: false, allow_fs: true }],
+      agents: [{ agent: "kimi", node_id: "n2", allow_private: false, allow_fs: true, work_dir: "/home/u/proj" }],
     });
     expect(parsed?.ownerUserId).toBe(OWNER);
     expect(parsed?.agents[0]?.nodeId).toBe("n2");
     expect(parsed?.agents[0]?.allowPrivate).toBe(false);
     expect(parsed?.agents[0]?.allowFs).toBe(true);
+    expect(parsed?.agents[0]?.workDir).toBe("/home/u/proj");
   });
 
   it("旧服务端没有这些字段时保持 undefined —— 不能默认成 false 把老设备锁死", () => {
@@ -279,7 +284,7 @@ describe("空表快照（2026-11-05 现场：控制轮询停摆把快照写成�
 
 describe("mergePermissionSnapshot —— 旧服务端/回滚不能把限制抹掉（审查 S4）", () => {
   const previous = snapshot([
-    { agent: "codex", nodeId: "n1", allowPrivate: false, allowFs: false, behaviorPrompt: "旧规范" },
+    { agent: "codex", nodeId: "n1", allowPrivate: false, allowFs: false, behaviorPrompt: "旧规范", workDir: "D:\\旧目录" },
   ]);
 
   it("响应里整行没有权限字段：沿用上一份（不能被覆盖成不限制）", () => {
@@ -291,6 +296,7 @@ describe("mergePermissionSnapshot —— 旧服务端/回滚不能把限制抹�
       allowPrivate: false,
       allowFs: false,
       behaviorPrompt: "旧规范",
+      workDir: "D:\\旧目录",
     });
   });
 
@@ -314,6 +320,17 @@ describe("mergePermissionSnapshot —— 旧服务端/回滚不能把限制抹�
   it("没有上一份时直接用本轮结果", () => {
     const next = snapshot([{ agent: "codex", nodeId: "n1", allowFs: false }]);
     expect(mergePermissionSnapshot(null, next)).toMatchObject({ ownerUserId: OWNER, agents: next.agents });
+  });
+
+  it("workDir 没下发时沿用上一份；显式下发空串 = 主人清空", () => {
+    const noWorkDir = parseControlPermissions({
+      data: { ownerUserId: OWNER, agents: [{ agent: "codex", nodeId: "n1", allowFs: true }] },
+    })!;
+    expect(mergePermissionSnapshot(previous, noWorkDir).agents[0]?.workDir).toBe("D:\\旧目录");
+    const cleared = parseControlPermissions({
+      data: { ownerUserId: OWNER, agents: [{ agent: "codex", nodeId: "n1", allowFs: true, workDir: "" }] },
+    })!;
+    expect(mergePermissionSnapshot(previous, cleared).agents[0]?.workDir).toBe("");
   });
 });
 
@@ -969,5 +986,17 @@ describe("opencode 行为规范文件", () => {
     expect(behaviorPromptFor(snap, { agent: "codex" })).toBe("规则A");
     expect(behaviorPromptFor(snap, { nodeId: "zzz" })).toBe("");
     expect(behaviorPromptFor(null, { nodeId: "n1" })).toBe("");
+  });
+
+  it("workDirFor 取工作目录：nodeId 优先、agent 名兜底，未配置/无快照返回空串", () => {
+    const snap = snapshot([
+      { agent: "codex", nodeId: "n1", workDir: "D:\\工作\\虾说" },
+      { agent: "opencode", nodeId: "n2", workDir: "" },
+    ]);
+    expect(workDirFor(snap, { nodeId: "n1" })).toBe("D:\\工作\\虾说");
+    expect(workDirFor(snap, { agent: "codex" })).toBe("D:\\工作\\虾说");
+    expect(workDirFor(snap, { nodeId: "n2" })).toBe("");
+    expect(workDirFor(snap, { nodeId: "zzz" })).toBe("");
+    expect(workDirFor(null, { nodeId: "n1" })).toBe("");
   });
 });

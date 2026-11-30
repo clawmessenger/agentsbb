@@ -39,6 +39,11 @@ export interface AgentPermissionEntry {
   allowFs?: boolean;
   /** 服务端已拼好的生效值（用户没改时是平台默认模板）。空串 = 不下发。 */
   behaviorPrompt: string;
+  /**
+   * 主人给这个 agent 配置的工作目录（绝对路径）。空串/未下发 = 未配置，
+   * 设备端维持既有行为（用自己那套默认目录 / 平台分配的 local_directory）。
+   */
+  workDir?: string;
   /** control 行的版本号；仅用于排障，不参与任何判定。 */
   version: number;
 }
@@ -129,6 +134,11 @@ export function parseControlPermissions(raw: unknown, now: number = Date.now()):
       allowChatroom: asBool(row.allowChatroom) ?? asBool(row.allow_chatroom),
       allowFs: asBool(row.allowFs) ?? asBool(row.allow_fs),
       behaviorPrompt: asString(row.behaviorPrompt) || asString(row.behavior_prompt),
+      // 未下发时保持 undefined（与 allowFs 同口径）：merge 据此判断「沿用上一份」，
+      // 不能因为 asString 缺省成空串就把主人配好的工作目录抹掉。
+      ...(row.workDir !== undefined || row.work_dir !== undefined
+        ? { workDir: (asString(row.workDir) || asString(row.work_dir)).trim() }
+        : {}),
       version: asNumber(row.version),
     });
   }
@@ -311,6 +321,10 @@ export function mergePermissionSnapshot(
     else if (prior.allowChatroom !== undefined) merged.allowChatroom = prior.allowChatroom;
     if (entry.allowFs !== undefined) merged.allowFs = entry.allowFs;
     else if (prior.allowFs !== undefined) merged.allowFs = prior.allowFs;
+    // 工作目录：这一轮没下发（旧服务端/字段缺失）就沿用上一份配置，别把主人
+    // 设好的目录抹成空串。显式下发了空串 = 主人清空，按空串处理。
+    if (entry.workDir !== undefined) merged.workDir = entry.workDir;
+    else if (prior.workDir !== undefined) merged.workDir = prior.workDir;
     return merged;
   });
   return { ownerUserId, ownerUserIdPresent: true, agents, updatedAt: next.updatedAt };
@@ -527,6 +541,20 @@ export function behaviorPromptFor(
 ): string {
   const entry = findPermissionEntry(snapshot, query);
   return entry?.behaviorPrompt?.trim() ?? "";
+}
+
+/**
+ * 这个 agent 配置的工作目录（绝对路径）。空串 = 未配置，调用方应维持既有 cwd。
+ *
+ * 与 behaviorPromptFor 同一套查表口径（nodeId 优先、agent 名兜底），所以服务端
+ * 按 node_id 下发、设备端按 agent 名绑定的两种现场都能取到。
+ */
+export function workDirFor(
+  snapshot: PermissionSnapshot | null,
+  query: { nodeId?: string; agent?: string },
+): string {
+  const entry = findPermissionEntry(snapshot, query);
+  return entry?.workDir?.trim() ?? "";
 }
 
 /** 文件名安全化：agent 名会进路径，按不可信输入处理。 */
