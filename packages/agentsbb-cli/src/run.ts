@@ -17,7 +17,7 @@ import {
 } from "./runtime-recovery.js";
 import type { StoredCredentials } from "./keystore.js";
 import type { XiachatApi } from "./api.js";
-import { loadPermissionSnapshot } from "./agent-permissions.js";
+import { loadPermissionSnapshot, workDirFor } from "./agent-permissions.js";
 import { opsScopeHeader, resolveOpsScope, withOpsScopeHeader, writeOpsScope } from "./ops-scope.js";
 import { cliVersion } from "./version.js";
 import { defaultUserModelsPath, FileUserModelStore } from "./user-models.js";
@@ -406,6 +406,24 @@ export async function startRunLoop(opts: StartRunLoopOpts): Promise<void> {
   // 产出文件上传的「凭据缺失」告警只打一次（见 uploadArtifact）。
   let artifactUploadWarned = false;
 
+  /**
+   * 工作目录：主人可在通讯录 → 智能体详情 → 权限区给这个 agent 单独配一个工作目录，
+   * 服务端随权限快照下发，这里读出来覆盖进程级的 opts.cwd。没配置（空串/旧服务端）
+   * 就用既有 opts.cwd —— 行为与升级前完全一致。
+   *
+   * 与默认模型等快照配置同口径：启动时读一次，改配置后随 agent 重启生效。
+   * 快照读失败/损坏时 workDirFor 返回空串，自动回落到 opts.cwd，不会把 agent 甩到
+   * 一个不存在的目录。
+   */
+  const snapshotWorkDir = workDirFor(loadPermissionSnapshot(), {
+    nodeId: opts.creds.nodeId,
+    agent: opts.agentName,
+  });
+  const effectiveCwd = snapshotWorkDir || opts.cwd;
+  if (snapshotWorkDir && snapshotWorkDir !== opts.cwd) {
+    console.log(`agent work dir: using configured directory ${snapshotWorkDir}`);
+  }
+
   // 主人给这台 agent 设置的默认对话模型（通讯录 → 智能体详情 →「默认模型」）。
   // 群聊 / 单聊 / 讨论组三条路径共用：轮次没显式带 model 时用它兜底。
   const agentDefaultModel = new FileAgentDefaultModelStore(
@@ -418,7 +436,7 @@ export async function startRunLoop(opts: StartRunLoopOpts): Promise<void> {
   const catalogLoader = createModelCatalogLoader({
     agentName: opts.agentName,
     // deveco 等项目级配置在 <cwd>/.deveco 下，必须与 agent 实际执行目录一致。
-    cwd: opts.cwd,
+    cwd: effectiveCwd,
     // ACP 目录发现要直接 spawn 二进制（JSON-RPC 双向），runCommand 的一次性
     // stdout 语义不够用，所以把路径单独交给 loader。
     execPath: opts.agentExecPath,
@@ -428,7 +446,7 @@ export async function startRunLoop(opts: StartRunLoopOpts): Promise<void> {
         argv,
         timeoutMs,
         maxOutputBytes,
-        cwd: opts.cwd,
+        cwd: effectiveCwd,
         // dsh 的 --list-models 打完帧不退出（2026-11 实测）：命中判据就收工，
         // 不能等 EOF，否则只能等到超时、拿到一个空目录。
         ...(stopWhen ? { stopWhen } : {}),
@@ -456,7 +474,7 @@ export async function startRunLoop(opts: StartRunLoopOpts): Promise<void> {
         argv,
         timeoutMs,
         maxOutputBytes,
-        cwd: opts.cwd,
+        cwd: effectiveCwd,
       }),
     ensureRuntime: opts.ensureRuntime,
     logger: (message) => console.error(message),
@@ -523,9 +541,9 @@ export async function startRunLoop(opts: StartRunLoopOpts): Promise<void> {
     ...(opts.creds.nodeId ? { permissionNodeId: opts.creds.nodeId } : {}),
     // html_revise 的上一版 HTML 落盘目录：放 agent 的工作目录里，读它不需要
     // 越出工作区（见 im.ts writeReviseSource）。
-    reviseSourceDir: opts.cwd,
+    reviseSourceDir: effectiveCwd,
     // agent 的工作目录：产物采集（artifacts.ts）在这里找本轮新写出的文件。
-    artifactDir: opts.cwd,
+    artifactDir: effectiveCwd,
     // 把产出文件送上服务端。设备凭据是这里的门槛：standalone `run` 模式
     // （没走配对/注册换出的 credentialId+deviceSecret）拿不到它，只能放弃
     // 上传 —— 回复本身照发，只是少一个文件气泡。这种情况只提示一次，免得
@@ -620,7 +638,7 @@ export async function startRunLoop(opts: StartRunLoopOpts): Promise<void> {
         // 墙钟超时只在调用方显式给时才设（角色推荐这类短回合）；常规对话轮
         // 不传 = 无总时长上限，卡死由停滞守卫收尾。
         timeoutMs: turnOpts?.timeoutMs ?? opts.turnTimeoutMs,
-        cwd: opts.cwd,
+        cwd: effectiveCwd,
         sessionKey,
         ...(resumeSessionId ? { resumeSessionId } : {}),
         ...(sessionKey ? { onSessionId: (id: string) => agentSessions.set(sessionKey, id) } : {}),
@@ -647,7 +665,7 @@ export async function startRunLoop(opts: StartRunLoopOpts): Promise<void> {
         prompt,
         model: modelForTurn(model),
         timeoutMs: opts.turnTimeoutMs,
-        cwd: opts.cwd,
+        cwd: effectiveCwd,
         onChunk: onDelta,
         // 思考流增量直接并入 onDelta 第二参：runStreamedTurn 维护
         // reasoningSnapshot 并与正文同帧发出。
