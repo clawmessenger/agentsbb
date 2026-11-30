@@ -149,6 +149,14 @@ func (h *systemHandler) handleGroupRemoveMember(ctx context.Context, msg Normali
 		h.logger.Error("rongcloud: group mirror remove member", "error", err, "group_id", groupID, "user_id", memberID)
 	}
 
+	// 移除成功后补两条系统通知（best-effort，失败不回滚）：
+	//   - 被移除者本人一条私聊「您已被 XXX 移出群聊」——他被踢后收不到群消息；
+	//   - 群内其余人一条群消息「XXX 将 YYY 移出了群聊」。
+	// 操作者就是群主本人（msg.FromUserID 已在上文校验 == ownerID）。
+	operatorName := h.groupMemberDisplayName(ctx, ownerID)
+	targetName := h.groupMemberDisplayName(ctx, memberID)
+	h.announceMemberRemoved(ctx, ownerID, groupID, memberID, operatorName, targetName)
+
 	h.logger.Info("rongcloud: group member removed", "group_id", groupID, "user_id", memberID)
 	return h.sendWebOK(ctx, msg, cmd, map[string]interface{}{
 		"groupId": groupID,
