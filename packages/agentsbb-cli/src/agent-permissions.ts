@@ -39,11 +39,6 @@ export interface AgentPermissionEntry {
   allowFs?: boolean;
   /** 服务端已拼好的生效值（用户没改时是平台默认模板）。空串 = 不下发。 */
   behaviorPrompt: string;
-  /**
-   * 主人给这个 agent 配的设备端工作目录（agent 子进程的 cwd，决定文件写入沙箱范围）。
-   * undefined = 旧服务端没下发 → 回退启动目录；空串 = 明确未配置 → 同样回退。
-   */
-  workDir?: string;
   /** control 行的版本号；仅用于排障，不参与任何判定。 */
   version: number;
 }
@@ -136,10 +131,6 @@ export function parseControlPermissions(raw: unknown, now: number = Date.now()):
       behaviorPrompt: asString(row.behaviorPrompt) || asString(row.behavior_prompt),
       version: asNumber(row.version),
     });
-    // workDir 语义上区分「没下发」（undefined）与「明确空串」（用户清空回退），
-    // 不能用 `asString(a) || asString(b)` —— 那会把缺失也压成空串，让 merge 误判。
-    const workDirRaw = row.workDir ?? row.work_dir;
-    if (typeof workDirRaw === "string") agents[agents.length - 1]!.workDir = workDirRaw;
   }
   const ownerRaw = data.ownerUserId ?? data.owner_user_id;
   return {
@@ -252,7 +243,6 @@ export function permissionSignature(snapshot: PermissionSnapshot | null): string
       a.allowChatroom ?? null,
       a.allowFs ?? null,
       a.behaviorPrompt,
-      a.workDir ?? "",
       a.version,
     ])
     .sort((left, right) => String(left[1] ?? left[0]).localeCompare(String(right[1] ?? right[0])));
@@ -321,10 +311,6 @@ export function mergePermissionSnapshot(
     else if (prior.allowChatroom !== undefined) merged.allowChatroom = prior.allowChatroom;
     if (entry.allowFs !== undefined) merged.allowFs = entry.allowFs;
     else if (prior.allowFs !== undefined) merged.allowFs = prior.allowFs;
-    // workDir 用空串表示「未配置」（服务端会把空串下发过来），所以不能用 undefined
-    // 判缺失：旧服务端整行没这个字段时是 undefined，此时沿用上一份；明确空串则清空。
-    if (entry.workDir !== undefined) merged.workDir = entry.workDir;
-    else if (prior.workDir !== undefined) merged.workDir = prior.workDir;
     return merged;
   });
   return { ownerUserId, ownerUserIdPresent: true, agents, updatedAt: next.updatedAt };
@@ -347,22 +333,6 @@ export function findPermissionEntry(
     if (hit) return hit;
   }
   return null;
-}
-
-/**
- * 这个 agent（按 agent 名，run 子进程的身份）在快照里配置的工作目录。
- *
- * 返回空串 = 没配 / 旧服务端没下发 / 快照不可用 → 调用方保持原行为（不传 cwd，
- * 用 supervisor 的启动目录）。刻意不在这里做存在性校验：路径在该设备上，由
- * startRunLoop 在 spawn 前 stat；非法/不存在则回退并记日志，不让一轮失败。
- */
-export function workDirForAgent(
-  snapshot: PermissionSnapshot | null,
-  agent: string | undefined,
-): string {
-  if (!snapshot || !agent) return "";
-  const entry = findPermissionEntry(snapshot, { agent });
-  return entry?.workDir?.trim() ?? "";
 }
 
 /**

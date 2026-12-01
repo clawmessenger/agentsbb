@@ -555,20 +555,6 @@ type ClawAdminAuditLog struct {
 	CreatedAt    pgtype.Timestamptz `json:"created_at"`
 }
 
-type ClawAdminOpsChatHistory struct {
-	ID        int64              `json:"id"`
-	NodeID    string             `json:"node_id"`
-	RequestID string             `json:"request_id"`
-	OpsPeerID string             `json:"ops_peer_id"`
-	Question  string             `json:"question"`
-	Reply     string             `json:"reply"`
-	Status    string             `json:"status"`
-	ErrorCode string             `json:"error_code"`
-	ElapsedMs int64              `json:"elapsed_ms"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
-	SettledAt pgtype.Timestamptz `json:"settled_at"`
-}
-
 type ClawAdminRole struct {
 	RoleID      string             `json:"role_id"`
 	Name        string             `json:"name"`
@@ -590,26 +576,6 @@ type ClawAdminUser struct {
 	LastLoginAt  pgtype.Timestamptz `json:"last_login_at"`
 	CreatedAt    pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
-}
-
-type ClawAppClient struct {
-	AppID         string             `json:"app_id"`
-	AppSecretHash string             `json:"app_secret_hash"`
-	Name          string             `json:"name"`
-	Status        string             `json:"status"`
-	RatePerMin    int32              `json:"rate_per_min"`
-	CreatedAt     pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
-	LastUsedAt    pgtype.Timestamptz `json:"last_used_at"`
-}
-
-type ClawAppIdentity struct {
-	AppID          string             `json:"app_id"`
-	ExternalUserID string             `json:"external_user_id"`
-	ClawUserID     string             `json:"claw_user_id"`
-	DisplayName    string             `json:"display_name"`
-	CreatedAt      pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
 }
 
 type ClawImPlan struct {
@@ -1742,16 +1708,6 @@ type RongcloudNode struct {
 	AllowFs bool `json:"allow_fs"`
 	// 该智能体的行为规范，每轮注入提示词；空串表示使用服务端默认模板。
 	BehaviorPrompt string `json:"behavior_prompt"`
-	// 该智能体的工作目录（设备端 agent 子进程的 cwd，决定文件写入沙箱范围）；空串 = 回退到设备启动目录。
-	WorkDir string `json:"work_dir"`
-}
-
-type RongcloudNodeAgentCli struct {
-	NodeID     pgtype.UUID        `json:"node_id"`
-	CliVersion string             `json:"cli_version"`
-	CliPath    string             `json:"cli_path"`
-	ProbedAt   pgtype.Timestamptz `json:"probed_at"`
-	UpdatedAt  pgtype.Timestamptz `json:"updated_at"`
 }
 
 type RongcloudNodeControl struct {
@@ -1762,10 +1718,6 @@ type RongcloudNodeControl struct {
 	ChangedBy      pgtype.Text        `json:"changed_by"`
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
-	AppliedState   string             `json:"applied_state"`
-	AppliedVersion int64              `json:"applied_version"`
-	AppliedError   string             `json:"applied_error"`
-	AppliedAt      pgtype.Timestamptz `json:"applied_at"`
 }
 
 type RongcloudNodeModelCatalog struct {
@@ -1816,12 +1768,6 @@ type RongcloudNodeUpgrade struct {
 	CreatedAt          pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
 	ReportedHostname   string             `json:"reported_hostname"`
-	InstallDir         string             `json:"install_dir"`
-	RemoteIp           string             `json:"remote_ip"`
-	RemoteIpAt         pgtype.Timestamptz `json:"remote_ip_at"`
-	ServiceReady       bool               `json:"service_ready"`
-	ServiceDetail      string             `json:"service_detail"`
-	ServiceAt          pgtype.Timestamptz `json:"service_at"`
 }
 
 type RongcloudPairingSession struct {

@@ -271,7 +271,7 @@ SELECT * FROM rongcloud_pairing_session WHERE user_code = @user_code;
 -- 单独再查一遍是白跑一趟。
 -- name: ListRongCloudNodePermissionsByRcUserIDs :many
 SELECT rongcloud_user_id, allow_private, allow_group, allow_discussion,
-       allow_chatroom, allow_fs, behavior_prompt, work_dir, claimed_by_user_id
+       allow_chatroom, allow_fs, behavior_prompt, claimed_by_user_id
 FROM rongcloud_node
 WHERE rongcloud_user_id = ANY(@rongcloud_user_ids::text[]);
 
@@ -286,7 +286,6 @@ SET allow_private    = @allow_private,
     allow_chatroom   = @allow_chatroom,
     allow_fs         = @allow_fs,
     behavior_prompt  = @behavior_prompt,
-    work_dir         = @work_dir,
     updated_at       = now()
 WHERE node_id = @node_id
 RETURNING *;
