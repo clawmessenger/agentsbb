@@ -512,11 +512,24 @@ const agentArgvStrategies: Readonly<Record<string, AgentArgvStrategy>> = {
     // `codex exec` 的默认沙箱就是 read-only（官方 non-interactive-mode 文档：
     // 「默认情况下，codex exec 在只读沙盒中运行」）。所以旧写法在开关打开后
     // 什么都不传，codex 依旧是只读，用户看到的就是「开了本机文件权限，会话里
-    // 还提示只读」。未限制时必须显式给 workspace-write：只放开当前工作区
-    // （agent 的 workdir）的读写，不是 danger-full-access，越界写入仍然被拒。
+    // 还提示只读」。
+    //
+    // ⚠️ 2026-12-01（WIN-WORKDIR）：按 agent 是否配了 workDir 决定沙箱策略。
+    // workDir 的语义 = 「会话默认启动目录」+「写入边界」：
+    //   - 配了 workDir：用 workspace-write，会话只能在该目录内写，越界写被拒。
+    //     Windows 上 workspace-write 依赖 elevated 沙箱后端，且 codex exec **不读**
+    //     config.toml 的 [windows] 块 —— 必须在 argv 里显式 `-c windows.sandbox=
+    //     "elevated"`（实测：config 里写了不生效、不加 -c 则 setup helper 失败、
+    //     加 -c 后目录内可写且 D:\A-project 父目录写被拒）。另外 elevated helper
+    //     在卷根下一层（如 D:\A-project）给 D:\ 授写 ACE 报 os error 5，目录再深
+    //     一层（如 D:\A-project\qa-backup-silentdrop）才正常 —— 请指向足够深的目录。
+    //   - 没配 workDir：用 danger-full-access，全局可写（保持原「不设边界」语义）。
+    // fsRestricted（用户显式禁写）优先级最高，恒 read-only。
     ...(ctx?.fsRestricted
       ? ["--sandbox", "read-only"]
-      : ["--sandbox", "workspace-write"]),
+      : ctx?.cwd
+        ? ["--sandbox", "workspace-write", "-c", 'windows.sandbox="elevated"']
+        : ["--sandbox", "danger-full-access"]),
     // WEB-057：显式把设备端全局 workdir 传给 codex，作为会话工作目录根。
     // 必须在 exec 层（resume 之前）给出：`codex exec resume <id>` 会从 rollout
     // 里恢复会话自己保存的旧 cwd，覆盖 spawn 的 cwd —— 这正是「平台换了工作目录，

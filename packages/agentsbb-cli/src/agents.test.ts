@@ -107,16 +107,19 @@ describe("buildAgentArgs", () => {
 
   it("codex uses exec subcommand with --json and -m", () => {
     expect(buildAgentArgs("codex", "hi", "gpt-5")).toEqual([
-      "exec", "--sandbox", "workspace-write", "hi", "--json", "--skip-git-repo-check", "-m", "gpt-5",
+      "exec", "--sandbox", "danger-full-access", "hi", "--json", "--skip-git-repo-check", "-m", "gpt-5",
     ]);
   });
 
   // WEB-057：设备端全局 workdir 必须显式传给 codex，覆盖 resume 时从 rollout
   // 恢复的旧 cwd。--cd 的位置是硬约束：exec 层（--sandbox 之后、resume/prompt
   // 之前），放 resume 后面 codex 会判非法参数直接退出。
-  it("codex 带 workdir 时把 --cd 放在 exec 层（首次会话）", () => {
+  // 2026-12-01（WIN-WORKDIR）：配了 workdir 的会话用 workspace-write —— 会话只能
+  // 在该目录内写，越界写被拒（配合 config.toml 的 [windows] sandbox = "elevated"，
+  // 且 workDir 需指向足够深的目录，避免 elevated helper 给卷根授 ACE 报 os error 5）。
+  it("codex 带 workdir 时把 --cd 放在 exec 层（首次会话），沙箱用 workspace-write + elevated 后端限制在目录内", () => {
     expect(buildAgentArgs("codex", "hi", "gpt-5", undefined, { cwd: "D:\\工作\\虾说" })).toEqual([
-      "exec", "--sandbox", "workspace-write", "--cd", "D:\\工作\\虾说",
+      "exec", "--sandbox", "workspace-write", "-c", 'windows.sandbox="elevated"', "--cd", "D:\\工作\\虾说",
       "hi", "--json", "--skip-git-repo-check", "-m", "gpt-5",
     ]);
   });
@@ -134,8 +137,10 @@ describe("buildAgentArgs", () => {
     expect(args.indexOf("--cd")).toBeLessThan(args.indexOf("resume"));
   });
 
-  it("codex 没有 workdir 时不传 --cd（保持旧行为）", () => {
-    expect(buildAgentArgs("codex", "hi", "gpt-5").includes("--cd")).toBe(false);
+  it("codex 没有 workdir 时不传 --cd、沙箱用 danger-full-access（全局可写）", () => {
+    const args = buildAgentArgs("codex", "hi", "gpt-5");
+    expect(args.includes("--cd")).toBe(false);
+    expect(args.slice(0, 4)).toEqual(["exec", "--sandbox", "danger-full-access", "hi"]);
   });
 
   it("opencode uses run subcommand with --model", () => {
@@ -209,7 +214,7 @@ describe("buildAgentArgs", () => {
   // against the real CLIs: `codex -m quukk_direct/glm-5.2` is model_not_found.
   it("codex splits a route into -c model_provider + a bare -m", () => {
     expect(buildAgentArgs("codex", "hi", "quukk_direct/glm-5.2")).toEqual([
-      "exec", "--sandbox", "workspace-write", "hi", "--json", "--skip-git-repo-check",
+      "exec", "--sandbox", "danger-full-access", "hi", "--json", "--skip-git-repo-check",
       "-c", "model_provider=quukk_direct", "-m", "glm-5.2",
     ]);
   });
@@ -227,7 +232,7 @@ describe("buildAgentArgs", () => {
       },
     });
     expect(args).toEqual([
-      "exec", "--sandbox", "workspace-write", "hi", "--json", "--skip-git-repo-check",
+      "exec", "--sandbox", "danger-full-access", "hi", "--json", "--skip-git-repo-check",
       "-c", "model_provider=quukk_direct", "-m", "glm-5.2",
       "-c", 'model_providers.quukk_direct.env_key="AGENTSBB_CODEX_API_KEY"',
     ]);
@@ -235,7 +240,7 @@ describe("buildAgentArgs", () => {
     expect(buildAgentArgs("codex", "hi", "quukk_direct/glm-5.2", undefined, {
       codexCredential: null,
     })).toEqual([
-      "exec", "--sandbox", "workspace-write", "hi", "--json", "--skip-git-repo-check",
+      "exec", "--sandbox", "danger-full-access", "hi", "--json", "--skip-git-repo-check",
       "-c", "model_provider=quukk_direct", "-m", "glm-5.2",
     ]);
   });
@@ -257,7 +262,7 @@ describe("buildAgentArgs", () => {
     expect(buildAgentArgs("claude", "hi")).toEqual([
       "-p", "hi", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
     ]);
-    expect(buildAgentArgs("codex", "hi")).toEqual(["exec", "--sandbox", "workspace-write", "hi", "--json", "--skip-git-repo-check"]);
+    expect(buildAgentArgs("codex", "hi")).toEqual(["exec", "--sandbox", "danger-full-access", "hi", "--json", "--skip-git-repo-check"]);
     expect(buildAgentArgs("opencode", "hi")).toEqual(["run", "hi", "--format", "json", "--thinking"]);
     expect(buildAgentArgs("openclaw", "hi")).toEqual(["agent", "--local", "--json", "-m", "hi"]);
     expect(buildAgentArgs("hermes", "hi")).toEqual([
@@ -1163,7 +1168,8 @@ describe("runAgentTurn", () => {
   it("strategy agents receive the prompt as argv", async () => {
     // Echo agent prints the argv prompt position instead of stdin.
     // WEB-55 起 codex 的 argv 是
-    //   exec --sandbox workspace-write <prompt> --json --skip-git-repo-check
+    //   exec --sandbox <策略> <prompt> --json --skip-git-repo-check
+    // 无 workDir 时策略是 danger-full-access，配了 workDir 是 workspace-write。
     // prompt 落在第 4 个位置参数上（以前没有 --sandbox 时是第 2 个）。
     const fixture = createEchoAgentScript("codex", { recordArgs: true, echoArg: 4 });
     try {
