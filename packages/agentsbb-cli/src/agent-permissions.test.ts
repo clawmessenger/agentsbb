@@ -19,6 +19,7 @@ import {
   sanitizeAgentId,
   writeOpencodeBehaviorFile,
   writePermissionSnapshot,
+  workDirForAgent,
   type PermissionSnapshot,
 } from "./agent-permissions.js";
 import {
@@ -47,6 +48,7 @@ function snapshot(agents: Partial<PermissionSnapshot["agents"][number]>[], owner
       allowDiscussion: a.allowDiscussion,
       allowChatroom: a.allowChatroom,
       allowFs: a.allowFs,
+      workDir: a.workDir,
     })),
     updatedAt: 1_700_000_000_000,
   };
@@ -969,5 +971,53 @@ describe("opencode 行为规范文件", () => {
     expect(behaviorPromptFor(snap, { agent: "codex" })).toBe("规则A");
     expect(behaviorPromptFor(snap, { nodeId: "zzz" })).toBe("");
     expect(behaviorPromptFor(null, { nodeId: "n1" })).toBe("");
+  });
+});
+
+describe("workDir —— web 配置的工作目录随快照下发", () => {
+  it("parseControlPermissions 解析 workDir（camelCase 与 snake_case）", () => {
+    const parsed = parseControlPermissions({
+      data: { agents: [
+        { agent: "codex", nodeId: "n1", workDir: "D:\\work" },
+        { agent: "kimi", node_id: "n2", work_dir: "/home/u/work" },
+      ] },
+    });
+    expect(parsed?.agents[0]?.workDir).toBe("D:\\work");
+    expect(parsed?.agents[1]?.workDir).toBe("/home/u/work");
+  });
+
+  it("旧服务端不带 workDir 时为 undefined（回退启动目录）", () => {
+    const parsed = parseControlPermissions({
+      data: { agents: [{ agent: "codex", nodeId: "n1" }] },
+    });
+    expect(parsed?.agents[0]?.workDir).toBeUndefined();
+  });
+
+  it("workDirForAgent 按 agent 名取，空串/未配/无快照都回退空串", () => {
+    const snap = snapshot([
+      { agent: "codex", workDir: "D:\\work" },
+      { agent: "kimi", workDir: "" },
+      { agent: "qwen" },
+    ]);
+    expect(workDirForAgent(snap, "codex")).toBe("D:\\work");
+    expect(workDirForAgent(snap, "kimi")).toBe("");
+    expect(workDirForAgent(snap, "qwen")).toBe("");
+    expect(workDirForAgent(snap, "nobody")).toBe("");
+    expect(workDirForAgent(null, "codex")).toBe("");
+    expect(workDirForAgent(snap, undefined)).toBe("");
+  });
+
+  it("permissionSignature 纳入 workDir：改了工作目录算配置变化", () => {
+    const a = snapshot([{ nodeId: "n1", workDir: "D:\\a" }]);
+    const b = snapshot([{ nodeId: "n1", workDir: "D:\\b" }]);
+    expect(permissionSignature(a)).not.toBe(permissionSignature(b));
+  });
+
+  it("mergePermissionSnapshot：旧行无 workDir 时沿用上一份，明确空串则清空", () => {
+    const prior = snapshot([{ nodeId: "n1", workDir: "D:\\keep" }]);
+    const legacy = snapshot([{ nodeId: "n1" }]); // undefined = 旧服务端没下发
+    expect(mergePermissionSnapshot(prior, legacy).agents[0].workDir).toBe("D:\\keep");
+    const cleared = snapshot([{ nodeId: "n1", workDir: "" }]); // 明确清空
+    expect(mergePermissionSnapshot(prior, cleared).agents[0].workDir).toBe("");
   });
 });

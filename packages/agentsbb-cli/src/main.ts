@@ -1,7 +1,7 @@
 import { Command } from "commander";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer as createNetServer } from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -22,6 +22,7 @@ import {
   parseControlPermissions,
   permissionSignature,
   writePermissionSnapshot,
+  workDirForAgent,
   type PermissionSnapshot,
 } from "./agent-permissions.js";
 import { DEFAULT_SERVER_URL, machineId, defaultAnsweredTurnsPath, defaultProcessedUidsPath, defaultUpgradeInflightPath } from "./config.js";
@@ -1342,6 +1343,22 @@ export function buildProgram(opts: BuildProgramOpts): Command {
         agentName = agent.name;
         if (agent.name === "opencode") {
           ensureRuntime = async () => { await (opts.ensureOpencode ?? ensureOpencodeInstalled)() };
+        }
+        // 主人在 web「权限与行为设置」里配的工作目录：决定 codex 等 agent 的
+        // `workspace-write` 沙箱可写范围。空串/旧服务端没下发 = 保持原行为（undefined
+        // → 用 supervisor 启动目录）。路径在这台机器上，必须存在且是目录才采用，
+        // 否则回退并提示 —— 绝不因一条坏路径让整个 agent 起不来。
+        const configuredWorkDir = workDirForAgent(loadPermissionSnapshot(), cmdOpts.agent);
+        if (configuredWorkDir) {
+          try {
+            if (statSync(configuredWorkDir).isDirectory()) {
+              cwd = configuredWorkDir;
+            } else {
+              console.warn(`run: configured workDir is not a directory, falling back: ${configuredWorkDir}`);
+            }
+          } catch {
+            console.warn(`run: configured workDir does not exist, falling back: ${configuredWorkDir}`);
+          }
         }
       }
       const { startRunLoop, createImlibTransport } = await import("./run.js");
