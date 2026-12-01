@@ -114,9 +114,12 @@ describe("buildAgentArgs", () => {
   // WEB-057：设备端全局 workdir 必须显式传给 codex，覆盖 resume 时从 rollout
   // 恢复的旧 cwd。--cd 的位置是硬约束：exec 层（--sandbox 之后、resume/prompt
   // 之前），放 resume 后面 codex 会判非法参数直接退出。
-  it("codex 带 workdir 时把 --cd 放在 exec 层（首次会话）", () => {
+  // 2026-12-01（WIN-WORKDIR）：配了 workdir 的会话用 danger-full-access —— 本机
+  // Windows 沙箱下 workspace-write 无法在 D:\ 卷授写 ACE（os error 5），会话写不了
+  // 文件；danger-full-access 才能让会话在指定目录读写，与其他 agent 行为对齐。
+  it("codex 带 workdir 时把 --cd 放在 exec 层（首次会话），沙箱用 danger-full-access", () => {
     expect(buildAgentArgs("codex", "hi", "gpt-5", undefined, { cwd: "D:\\工作\\虾说" })).toEqual([
-      "exec", "--sandbox", "workspace-write", "--cd", "D:\\工作\\虾说",
+      "exec", "--sandbox", "danger-full-access", "--cd", "D:\\工作\\虾说",
       "hi", "--json", "--skip-git-repo-check", "-m", "gpt-5",
     ]);
   });
@@ -134,8 +137,10 @@ describe("buildAgentArgs", () => {
     expect(args.indexOf("--cd")).toBeLessThan(args.indexOf("resume"));
   });
 
-  it("codex 没有 workdir 时不传 --cd（保持旧行为）", () => {
-    expect(buildAgentArgs("codex", "hi", "gpt-5").includes("--cd")).toBe(false);
+  it("codex 没有 workdir 时不传 --cd、沙箱保持 workspace-write（旧行为）", () => {
+    const args = buildAgentArgs("codex", "hi", "gpt-5");
+    expect(args.includes("--cd")).toBe(false);
+    expect(args.slice(0, 4)).toEqual(["exec", "--sandbox", "workspace-write", "hi"]);
   });
 
   it("opencode uses run subcommand with --model", () => {
