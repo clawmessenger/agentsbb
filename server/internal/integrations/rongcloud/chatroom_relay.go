@@ -1049,6 +1049,19 @@ func (h *chatroomRelayHub) buildPrompt(s *relaySession, member relayMember) stri
 			"③ 与主问题无关的延伸话题（例如临时决定、续期、结账、追责、举证清单）单独归入「延伸讨论」，可以一两句带过，**不得取代主问题**；" +
 			"④ 如果确实得不出唯一答案，就写明这是歧义/取舍题，并给出条件式结论（在什么前提下是 A、什么前提下是 B），不要说「取决于具体情况」了事。"
 	}
+	// XS-1201-07：普通群聊多轮接力的末轮，接龙主指令是「接住上一位往下说」，
+	// 原题只在叙述层的「用户起的头」里、锚点提醒又是条件式（模型一旦认为已回应过
+	// 就不再受约束）。3 轮下来话题从原题漂到类比、末轮还在抛新问题不收口，正是
+	// 这个 prompt 设计的确定诱因。这里在末轮补一条收口要求：仅普通群聊多轮接力
+	// 命中 —— 讨论组 v3 有自己的收口阶段、闲聊/@ 定向轮数恒为 1，都不受影响；
+	// 用户主动要总结时走上面的 summary 段（已有 WEB-050 收口文案），两段互斥。
+	closing := ""
+	if s.isGroup && !s.targeted && s.totalRounds > 1 && s.roundIndex+1 == s.totalRounds && summary == "" {
+		closing = "\n\n【收口要求】这是最后一轮接龙。先正面回答「用户起的头」里的那个问题，给出明确结论；" +
+			"确实没有唯一答案时给条件式结论（在什么前提下是 A、什么前提下是 B），不要说「取决于具体情况」了事。" +
+			"临时决定、续期、追责、风险排序等类比一律归入「延伸讨论」，不得取代原题成为主线。" +
+			"本轮不要再抛新的问题，也不要再把话头交给下一位。"
+	}
 	tail := fmt.Sprintf("\n\n请以「%s」的身份发言，只输出发言正文，不要输出多余格式。%s", member.roleName, instr)
 
 	// 行为准则（迁移 607 的 behavior_prompt）：每轮都带，且**单独限长**。
@@ -1076,7 +1089,7 @@ func (h *chatroomRelayHub) buildPrompt(s *relaySession, member relayMember) stri
 	// 行为准则从**整条**上限里扣（relayPromptTotalLimit），不从上下文预算
 	// （relayPromptContextLimit）里扣：它是有硬上限的固定文案，扣它只会让
 	// 上下文预算从 4000 掉到 3400 而换不来任何安全余量。
-	fixed := len([]rune(scope + opening + turn + summary + tail))
+	fixed := len([]rune(scope + opening + turn + closing + summary + tail))
 	budget := relayPromptContextLimit
 	if room := relayPromptTotalLimit - fixed - len([]rune(behavior)); room < budget {
 		budget = room
@@ -1103,7 +1116,7 @@ func (h *chatroomRelayHub) buildPrompt(s *relaySession, member relayMember) stri
 	// 新入群成员（无锚点）带 N 条最近发言（N = 群内 AI 成员数）。
 	contextBlock += relayHistoryBlock(s.history, budget, member.roleName, len(s.members))
 
-	return "[group chat] " + behavior + scope + opening + contextBlock + turn + summary + tail
+	return "[group chat] " + behavior + scope + opening + contextBlock + turn + closing + summary + tail
 }
 
 // relaySummaryRequest 判断用户这一轮是不是在要「总结」。

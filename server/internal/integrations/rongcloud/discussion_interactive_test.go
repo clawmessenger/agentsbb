@@ -925,6 +925,20 @@ func TestInteractiveHostTaskOnlyCountsExplicitAgreement(t *testing.T) {
 	}
 }
 
+// TestInteractiveHostTaskChecksTimeFrame 验证 XS-1201-06：纪要任务必须要求主持人
+// 拿题面里的阶段时长核对发言中的「第 N 分钟」声明，区分全程/阶段口径并写出正确换算。
+// 回归现场是「收发测试开始后第 8 分钟」被当成全程第 8 分钟、纪要未点破反而原样归属。
+func TestInteractiveHostTaskChecksTimeFrame(t *testing.T) {
+	for _, round := range []int{1, 3} {
+		task := interactiveHostTask(round, false, 0)
+		for _, want := range []string{"时间口径", "阶段开始后第", "累计分钟数", "不得只原样归属"} {
+			if !strings.Contains(task, want) {
+				t.Fatalf("round %d host task missing %q:\n%s", round, want, task)
+			}
+		}
+	}
+}
+
 // WEB-054 复测：存量讨论组的人设是建组时的快照，改 roundtableHostInstructions
 // 只影响新建的组。纪律必须每次派发时现拼 —— 主持人拿到、普通成员不拿。
 func TestInteractiveBuildPrompt_InjectsHostConsensusRuleAtDispatchTime(t *testing.T) {

@@ -1093,15 +1093,68 @@ func TestBuildPrompt_PlainTurnHasNoSummaryDirective(t *testing.T) {
 	}
 }
 
+// TestBuildPrompt_FinalGroupRoundHasClosingDirective 验证 XS-1201-07：普通群聊多轮
+// 接力的末轮要带收口要求，阻止话题漂到类比后不回原题、末轮还抛新问题。
+func TestBuildPrompt_FinalGroupRoundHasClosingDirective(t *testing.T) {
+	hub := &chatroomRelayHub{rt: nilRelayRuntime()}
+	member := relayMember{rcID: "rc_a", roleName: "A"}
+	s := &relaySession{
+		chatroomRCID: "room1",
+		userText:     "先有鸡还是先有蛋",
+		isGroup:      true,
+		totalRounds:  3,
+		roundIndex:   2, // 0-based：第 3/3 轮，末轮
+		members:      []relayMember{member},
+	}
+	prompt := hub.buildPrompt(s, member)
+	for _, want := range []string{"【收口要求】", "最后一轮接龙", "延伸讨论", "不要再抛新的问题"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("final group round missing %q: %q", want, prompt)
+		}
+	}
+	turnAt := strings.Index(prompt, "现在轮到你")
+	closingAt := strings.Index(prompt, "【收口要求】")
+	tailAt := strings.Index(prompt, "请以「A」的身份发言")
+	if turnAt < 0 || closingAt <= turnAt || tailAt <= closingAt {
+		t.Fatalf("closing directive must sit after turn and before tail: turn=%d closing=%d tail=%d", turnAt, closingAt, tailAt)
+	}
+}
+
+// 收口要求只在「普通群聊多轮接力末轮」出现：非末轮、单轮、@ 定向、聊天室、
+// 以及用户主动要总结（已有 WEB-050 总结段）都不带，避免两段收口指令打架。
+func TestBuildPrompt_ClosingDirectiveScope(t *testing.T) {
+	hub := &chatroomRelayHub{rt: nilRelayRuntime()}
+	member := relayMember{rcID: "rc_a", roleName: "A"}
+	cases := []struct {
+		name string
+		s    relaySession
+	}{
+		{"非末轮", relaySession{isGroup: true, totalRounds: 3, roundIndex: 0}},
+		{"单轮", relaySession{isGroup: true, totalRounds: 1, roundIndex: 0}},
+		{"定向", relaySession{isGroup: true, targeted: true, totalRounds: 3, roundIndex: 2}},
+		{"聊天室", relaySession{isGroup: false, totalRounds: 3, roundIndex: 2}},
+		{"末轮但用户要总结", relaySession{isGroup: true, totalRounds: 3, roundIndex: 2, userText: "总结一下"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.s.chatroomRCID = "room1"
+			tc.s.members = []relayMember{member}
+			if p := hub.buildPrompt(&tc.s, member); strings.Contains(p, "【收口要求】") {
+				t.Fatalf("%s must not carry closing directive: %q", tc.name, p)
+			}
+		})
+	}
+}
+
 func TestRelaySummaryRequest(t *testing.T) {
 	cases := map[string]bool{
-		"你来总结一下":      true,
-		"@dsh 总结":      true,
-		"归纳一下大家的观点":   true,
+		"你来总结一下":         true,
+		"@dsh 总结":        true,
+		"归纳一下大家的观点":      true,
 		"summarize this": true,
-		"不要总结":        false,
-		"整理一下文件":      false,
-		"":            false,
+		"不要总结":           false,
+		"整理一下文件":         false,
+		"":               false,
 	}
 	for text, want := range cases {
 		if got := relaySummaryRequest(text); got != want {
