@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/llm"
@@ -275,14 +276,36 @@ func (rt *discussionRuntime) recommendSetupBatchViaLLM(
 		assignRoleNodes(roles, candidates)
 	}
 
-	// 一次性落库：整批一行，与设备端路径的收尾落法同构。
+	// 一次性落库，与设备端路径的收尾落法完全同构：续推时 **recommendation_id
+	// 保持不变**（上一批已下发的 role_id 继续有效，confirm 校验零改动），新批
+	// 角色追加进同一行；追加失败才退化成新建一行并把历史角色一并带上。
 	expiresAt := time.Now().Add(recommendRolesTTL)
 	rolesJSON, _ := json.Marshal(roles)
-	recID := rt.insertSetupRecommendation(ctx, d, host, "roles_"+uuid.NewString(), rolesJSON, expiresAt)
-	if recID == "" {
-		logger.Warn("rongcloud: setup 推荐角色(llm-batch) 落库失败，落回设备端路径",
-			"discussionId", discussionID)
-		return false
+	recID := "roles_" + uuid.NewString()
+	if appendOK {
+		recID = appendRec.RecommendationID
+		if _, aErr := rt.queries.AppendRongCloudRoleRecommendationRoles(ctx, db.AppendRongCloudRoleRecommendationRolesParams{
+			RecommendationID: recID,
+			Column2:          rolesJSON,
+			ExpiresAt:        pgtype.Timestamptz{Time: expiresAt, Valid: true},
+		}); aErr != nil {
+			logger.Warn("rongcloud: setup 推荐角色(llm-batch) 续推追加失败，退化为新建推荐行",
+				"discussionId", discussionID, "recommendationId", recID, "error", aErr)
+			rolesJSON = mergeRecommendationRolesJSON(appendRec.Roles, rolesJSON)
+			recID = rt.insertSetupRecommendation(ctx, d, host, recID, rolesJSON, expiresAt)
+			if recID == "" {
+				logger.Warn("rongcloud: setup 推荐角色(llm-batch) 落库失败，落回设备端路径",
+					"discussionId", discussionID)
+				return false
+			}
+		}
+	} else {
+		recID = rt.insertSetupRecommendation(ctx, d, host, recID, rolesJSON, expiresAt)
+		if recID == "" {
+			logger.Warn("rongcloud: setup 推荐角色(llm-batch) 落库失败，落回设备端路径",
+				"discussionId", discussionID)
+			return false
+		}
 	}
 
 	// emit 前确认讨论还停在 configuring（生成期间用户可能确认/取消）。
@@ -293,6 +316,9 @@ func (rt *discussionRuntime) recommendSetupBatchViaLLM(
 		return true
 	}
 
+	// 只 emit **本批**角色（与设备端路径同注释语义）：续推时库里那一行已经是
+	// 好几批的合集，前端按同一 recommendationId 累积 —— 把全集再发一次会让前端
+	// 把上一批角色重复插进清单。
 	cards := make([]map[string]interface{}, 0, len(roles))
 	for _, role := range roles {
 		cards = append(cards, map[string]interface{}{
