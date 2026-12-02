@@ -47,7 +47,6 @@ function snapshot(agents: Partial<PermissionSnapshot["agents"][number]>[], owner
       allowDiscussion: a.allowDiscussion,
       allowChatroom: a.allowChatroom,
       allowFs: a.allowFs,
-      workDir: a.workDir,
     })),
     updatedAt: 1_700_000_000_000,
   };
@@ -107,36 +106,6 @@ describe("parseControlPermissions", () => {
     expect(parsed?.agents[0]?.allowPrivate).toBeUndefined();
     expect(parsed?.agents[0]?.allowFs).toBeUndefined();
     expect(parsed?.agents[0]?.behaviorPrompt).toBe("");
-  });
-
-  // workDir（WEB-057 续）：owner 在 web 配置的工作目录根随快照下发。
-  // camelCase 与 snake_case 都认；空串/缺失 = 未配置（undefined）。
-  it("解析 workDir：下发非空才出现，空串归一为 undefined", () => {
-    const parsed = parseControlPermissions({
-      data: { agents: [
-        { agent: "codex", nodeId: "n1", workDir: "D:\\work\\proj" },
-        { agent: "kimi", nodeId: "n2", workDir: "" },
-        { agent: "hermes", nodeId: "n3" },
-        { agent: "claude", nodeId: "n4", work_dir: "/home/u/proj" },
-      ] },
-    });
-    expect(parsed?.agents[0]?.workDir).toBe("D:\\work\\proj");
-    expect(parsed?.agents[1]?.workDir).toBeUndefined();
-    expect(parsed?.agents[2]?.workDir).toBeUndefined();
-    expect(parsed?.agents[3]?.workDir).toBe("/home/u/proj");
-  });
-
-  it("workDir 参与 signature；merge 时旧服务端整行沿用上一份、新服务端显式清空生效", () => {
-    const withDir = snapshot([{ agent: "codex", nodeId: "n1", workDir: "D:\\work" }]);
-    const withoutDir = snapshot([{ agent: "codex", nodeId: "n1" }]);
-    expect(permissionSignature(withDir)).not.toBe(permissionSignature(withoutDir));
-    // 旧服务端形状（整行没有任何权限字段）→ workDir 沿用上一份。
-    const legacy = mergePermissionSnapshot(withDir, snapshot([{ agent: "codex", nodeId: "n1", behaviorPrompt: "" }]));
-    expect(legacy.agents[0]?.workDir).toBe("D:\\work");
-    // 新服务端显式下发空串（用户清空）→ 真的清空。行里带一个权限字段
-    //（新形状），否则整行会被当旧服务端形状而沿用上一份。
-    const cleared = mergePermissionSnapshot(withDir, snapshot([{ agent: "codex", nodeId: "n1", allowFs: true, workDir: "" }]));
-    expect(cleared.agents[0]?.workDir).toBeUndefined();
   });
 
   it("没有 agents 数组返回 null（调用方按「没有快照」放行）", () => {

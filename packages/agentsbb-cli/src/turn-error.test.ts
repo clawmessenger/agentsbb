@@ -54,18 +54,6 @@ describe("classifyTurnError", () => {
     for (const raw of cases) expect(classifyTurnError(raw)).toBe("model_unavailable");
   });
 
-  // 现场（2026-12-02，codex）：上游过载报 "high demand"、HTTP 500 报
-  // internal_server_error —— 都被兜底成 agent_failed，前端说「进程异常退出」，
-  // 用户被误导去折腾模型配置。这些是上游临时故障，动作是稍后重试或换模型。
-  it("上游 5xx（high demand / internal_server_error）归 model_unavailable", () => {
-    const cases = [
-      "codex exited with code 1: stream error: high demand on this model, please retry",
-      "agent exited with code 1: {\"error\":{\"type\":\"internal_server_error\",\"message\":\"\"}}",
-      "unexpected status 500 Internal Server Error: upstream reset",
-    ];
-    for (const raw of cases) expect(classifyTurnError(raw)).toBe("model_unavailable");
-  });
-
   // 现场（2026-11-18，群聊「暗号」一轮，opencode/big-pickle）：上游供应商内容
   // 安全拦截，opencode 抛 "Provider blocked the response"（AI SDK finishReason
   // 归一为 content-filter），整轮零输出。误被兜底成 agent_failed，前端文案

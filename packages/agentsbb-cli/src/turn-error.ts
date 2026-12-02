@@ -85,16 +85,8 @@ const UNAVAILABLE_PATTERNS: readonly RegExp[] = [
   /model not found/i,
   /model (?:_not_available|unavailable)/i,
   /api error: ?503/i,
-  /api error: ?5\d\d/i,
   /service unavailable/i,
   /\b503\b.*\b(?:upstream|gateway|distributor)\b/i,
-  // 上游 5xx（2026-12-02 现场）：codex 上游报 "high demand"（服务过载）与
-  // `internal_server_error`（HTTP 500）——都落到 agent_failed 被说成「进程异常
-  // 退出」，用户被误导去折腾模型配置。这些是上游临时故障，动作是稍后重试或
-  // 换模型，必须归 model_unavailable。
-  /internal[_ ]server[_ ]error/i,
-  /high demand/i,
-  /unexpected status 5\d\d/i,
 ];
 
 // 上游供应商的内容安全拦截。opencode（AI SDK）在 finishReason 归一为

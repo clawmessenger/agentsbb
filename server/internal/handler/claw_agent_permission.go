@@ -12,7 +12,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/multica-ai/multica/server/internal/integrations/rongcloud"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
@@ -58,10 +57,6 @@ const defaultAgentBehaviorPrompt = rongcloud.DefaultAgentBehaviorPrompt
 // 退化到 CLI 不支持的 stdin 模式 —— 表现是「讨论突然没人说话」，很难查。
 const agentBehaviorPromptMaxRunes = 4000
 
-// agentWorkDirMaxRunes 是自定义工作目录的长度上限。同 behaviorPrompt：边界防护。
-// 设备端拿到后要原样塞进 spawn 的 cwd 与日志，超长路径只会制造难以排障的失败。
-const agentWorkDirMaxRunes = 1024
-
 // agentPermissionDTO 是 GET / PUT 的响应形状（PUT 请求体是其子集，
 // 不含 defaultBehaviorPrompt）。
 //
@@ -76,17 +71,10 @@ type agentPermissionDTO struct {
 	AllowFs               bool   `json:"allowFs"`
 	BehaviorPrompt        string `json:"behaviorPrompt"`
 	DefaultBehaviorPrompt string `json:"defaultBehaviorPrompt"`
-	// WorkDir 是 agent 子进程的工作目录根（owner 在 web 设备名片里配置）。
-	// 空串 = 未配置，设备端用自己启动目录 —— 与「恢复默认」语义一致。
-	WorkDir string `json:"workDir"`
 }
 
 // agentPermissionView 把节点行折叠成响应体。纯函数，便于单测。
 func agentPermissionView(node db.RongcloudNode) agentPermissionDTO {
-	workDir := ""
-	if node.WorkDir.Valid {
-		workDir = strings.TrimSpace(node.WorkDir.String)
-	}
 	return agentPermissionDTO{
 		AllowPrivate:          node.AllowPrivate,
 		AllowGroup:            node.AllowGroup,
@@ -95,7 +83,6 @@ func agentPermissionView(node db.RongcloudNode) agentPermissionDTO {
 		AllowFs:               node.AllowFs,
 		BehaviorPrompt:        node.BehaviorPrompt,
 		DefaultBehaviorPrompt: defaultAgentBehaviorPrompt,
-		WorkDir:               workDir,
 	}
 }
 
@@ -208,10 +195,6 @@ func (h *Handler) ClawUpdateNodePermission(w http.ResponseWriter, r *http.Reques
 		AllowChatroom   bool   `json:"allowChatroom"`
 		AllowFs         bool   `json:"allowFs"`
 		BehaviorPrompt  string `json:"behaviorPrompt"`
-		// WorkDir 是 agent 子进程的工作目录根。空串 = 清除（回退设备端默认）。
-		// 旧 web 不带这个字段：零值空串会把它清掉 —— 但旧 web 本来也不显示
-		// 工作目录，用户不可能在那里保存过值，清成空串等于保留现状。
-		WorkDir string `json:"workDir"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 		clawJSON(w, 400, 400, "请求体格式错误", nil)
@@ -224,22 +207,6 @@ func (h *Handler) ClawUpdateNodePermission(w http.ResponseWriter, r *http.Reques
 		clawJSON(w, 400, 400, "行为规范不能超过 4000 个字符", nil)
 		return
 	}
-	// 工作目录校验（边界防护，不是产品限制）：这是要 spawn 子进程的本地路径，
-	// 长度与控制字符必须拦在服务端 —— 设备端只做「目录存在与否」的兜底，
-	// 一条带控制字符的串进了快照，轮询日志与子进程 spawn 都会被它打坏。
-	workDir := strings.TrimSpace(req.WorkDir)
-	if workDir != "" {
-		if utf8.RuneCountInString(workDir) > agentWorkDirMaxRunes {
-			clawJSON(w, 400, 400, "工作目录不能超过 1024 个字符", nil)
-			return
-		}
-		for _, r := range workDir {
-			if r < 0x20 || r == 0x7f {
-				clawJSON(w, 400, 400, "工作目录不能包含控制字符", nil)
-				return
-			}
-		}
-	}
 	updated, err := h.Queries.UpdateRongCloudNodeAgentPermission(r.Context(), db.UpdateRongCloudNodeAgentPermissionParams{
 		NodeID:          node.NodeID,
 		AllowPrivate:    req.AllowPrivate,
@@ -248,9 +215,6 @@ func (h *Handler) ClawUpdateNodePermission(w http.ResponseWriter, r *http.Reques
 		AllowChatroom:   req.AllowChatroom,
 		AllowFs:         req.AllowFs,
 		BehaviorPrompt:  prompt,
-		// work_dir 列是 NOT NULL（607 迁移即如此）：空串就是「未配置/清除」，
-		// 不需要 NULL 语义。Scan 回来时 Valid 恒真、String 为空串。
-		WorkDir:         pgtype.Text{String: workDir, Valid: true},
 	})
 	if err != nil {
 		slog.Warn("claw: agent permission update failed", "nodeId", node.NodeID, "error", err)
