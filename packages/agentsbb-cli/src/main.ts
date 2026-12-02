@@ -1,7 +1,7 @@
 import { Command } from "commander";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer as createNetServer } from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -17,6 +17,7 @@ import {
 import { discoverAgents, syncAgentPermissionConfig, type AgentInfo } from "./agents.js";
 import { AgentCliInfoProbe } from "./agent-runtime-info.js";
 import {
+  findPermissionEntry,
   loadPermissionSnapshot,
   mergePermissionSnapshot,
   parseControlPermissions,
@@ -2069,6 +2070,11 @@ interface SupervisedAgent {
   /** per-agent 运维子进程专属服务的 agent 融云 id；机器级 agent 为 undefined。 */
   opsScope?: string;
   /**
+   * owner 在 web 配置的工作目录根（权限快照下发）。launch 时作为子进程 cwd；
+   * undefined / 目录不存在 = 沿用 supervisor 自己的启动目录（旧行为）。
+   */
+  workDir?: string;
+  /**
    * 上次看到的 control 版本号。版本变了但状态仍是 running = 明确要求「重启
    * 这一个 agent」（服务端 action=restart 时强制推进版本，见 control/set）。
    */
@@ -2237,8 +2243,24 @@ export async function runSupervisor(supervisor: RunSupervisorOpts): Promise<void
   // 转发，避免把整个初始化顺序倒过来。
   let triggerShutdown: (() => void) | null = null;
 
+  /**
+   * 读这个 agent 当前生效的工作目录根（权限快照下发），目录不存在时按未配置
+   * 处理：owner 填了一个盘上没有的路径，回退默认目录远比 spawn 直接 ENOENT
+   * 友好 —— 后者表现为 agent 反复崩溃重启、页面上只有「进程异常退出」。
+   */
+  const agentWorkDir = (agentName: string): string | undefined => {
+    const dir = findPermissionEntry(loadPermissionSnapshot(), { agent: agentName })?.workDir?.trim();
+    if (!dir) return undefined;
+    if (!existsSync(dir) || !statSync(dir).isDirectory()) {
+      console.error(`agent ${agentName} workdir not found on disk, falling back to default: ${dir}`);
+      return undefined;
+    }
+    return dir;
+  };
+
   const launch = (entry: SupervisedAgent): void => {
     if (stopping) return;
+    const workDir = agentWorkDir(entry.agent);
     const child = spawnChild(
       process.execPath,
       [...spawnArgvPrefix, ...entry.runArgs],
@@ -2260,6 +2282,10 @@ export async function runSupervisor(supervisor: RunSupervisorOpts): Promise<void
             ? { [OPS_AGENT_ENV]: "1" }
             : {}),
         },
+        // WEB-057 续：owner 配置的工作目录根。ops 子进程有自己的 workdir 语义
+        //（stateHome/ops），不套用这里；非 ops agent 有配置且目录存在才覆盖，
+        // undefined 时 spawn 继承 supervisor 的 cwd（与旧行为一致）。
+        cwd: entry.agent !== OPS_AGENT_NAME && !entry.agent.startsWith(`${OPS_AGENT_NAME}@`) ? workDir : undefined,
         // supervisor 是 detached + windowsHide 拉起的，自己没有控制台；这里的子进程
         // 若不带 windowsHide，Windows 会为每个 console 子进程**新分配一个可见的
         // 控制台窗口**——绑了几个 agent 就弹几个黑窗。用户点 X 关窗只杀掉该 agent
@@ -2640,6 +2666,22 @@ export async function runSupervisor(supervisor: RunSupervisorOpts): Promise<void
     for (const agent of bound) {
       syncAgentPermissionConfig(agent.agent, merged);
     }
+    // 工作目录变了 → 热重启这个 agent：cwd 是子进程 spawn 时的属性，改配置
+    // 不重启永远不生效 —— 这正是「保存完工作目录，CLI 没自动重启」的设备端
+    // 补偿。web 保存后会 POST /restart 推进 control 版本，那条路也会重启；
+    // 这里兜住「版本没推进但目录确实变了」的窗口，两条路幂等（重启两次的
+    // 代价是几秒空窗，比「配置存了但一直不生效」便宜得多）。
+    for (const agent of bound) {
+      const entry = managed.get(supervisedKey(agent));
+      if (!entry) continue;
+      const dir = findPermissionEntry(merged, { agent: agent.agent })?.workDir?.trim();
+      if ((entry.workDir ?? "") === (dir ?? "")) continue;
+      entry.workDir = dir;
+      if (entry.desired === "running" && entry.state === "running") {
+        console.error(`agent ${entry.agent} workdir changed, restarting to apply: ${dir || "(default)"}`);
+        restartAgent(entry);
+      }
+    }
   };
 
   /**
@@ -2858,6 +2900,12 @@ export async function runSupervisor(supervisor: RunSupervisorOpts): Promise<void
       ...(agent.agent === OPS_AGENT_NAME && agent.opsFor ? { opsScope: agent.opsFor } : {}),
     };
     managed.set(key, entry);
+    // 初始 workDir 取快照里的**原始值**（不做存在性校验，校验在 launch 里做）：
+    // 这样后续轮询的变更检测比较的是同一语义的值，不会在启动后误判一次变更。
+    if (agent.agent !== OPS_AGENT_NAME && !agent.opsFor) {
+      const snapDir = findPermissionEntry(loadPermissionSnapshot(), { agent: agent.agent })?.workDir?.trim();
+      if (snapDir) entry.workDir = snapDir;
+    }
     if (desired === "running") {
       launch(entry);
     } else {

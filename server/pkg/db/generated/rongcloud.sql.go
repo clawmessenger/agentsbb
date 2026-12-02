@@ -1285,7 +1285,7 @@ func (q *Queries) ListRongCloudNodeModelCatalogsByNode(ctx context.Context, node
 const listRongCloudNodePermissionsByRcUserIDs = `-- name: ListRongCloudNodePermissionsByRcUserIDs :many
 
 SELECT rongcloud_user_id, allow_private, allow_group, allow_discussion,
-       allow_chatroom, allow_fs, behavior_prompt, claimed_by_user_id
+       allow_chatroom, allow_fs, behavior_prompt, claimed_by_user_id, work_dir
 FROM rongcloud_node
 WHERE rongcloud_user_id = ANY($1::text[])
 `
@@ -1299,6 +1299,8 @@ type ListRongCloudNodePermissionsByRcUserIDsRow struct {
 	AllowFs         bool        `json:"allow_fs"`
 	BehaviorPrompt  string      `json:"behavior_prompt"`
 	ClaimedByUserID pgtype.Text `json:"claimed_by_user_id"`
+	// WorkDir 是 owner 配置的 agent 工作目录根（可为 NULL = 未配置，设备端用默认）。
+	WorkDir        pgtype.Text `json:"work_dir"`
 }
 
 // =====================
@@ -1329,6 +1331,7 @@ func (q *Queries) ListRongCloudNodePermissionsByRcUserIDs(ctx context.Context, r
 			&i.AllowFs,
 			&i.BehaviorPrompt,
 			&i.ClaimedByUserID,
+			&i.WorkDir,
 		); err != nil {
 			return nil, err
 		}
@@ -1624,19 +1627,23 @@ SET allow_private    = $1,
     allow_chatroom   = $4,
     allow_fs         = $5,
     behavior_prompt  = $6,
+    work_dir         = $7,
     updated_at       = now()
-WHERE node_id = $7
-RETURNING id, workspace_id, owner_user_id, rongcloud_user_id, node_id, ai_type, capabilities, deploy_status, binding_version, created_at, updated_at, machine_id, claimed_by_user_id, allow_private, allow_group, allow_discussion, allow_chatroom, allow_fs, behavior_prompt
+WHERE node_id = $8
+RETURNING id, workspace_id, owner_user_id, rongcloud_user_id, node_id, ai_type, capabilities, deploy_status, binding_version, created_at, updated_at, machine_id, claimed_by_user_id, allow_private, allow_group, allow_discussion, allow_chatroom, allow_fs, behavior_prompt, work_dir
 `
 
 type UpdateRongCloudNodeAgentPermissionParams struct {
-	AllowPrivate    bool   `json:"allow_private"`
-	AllowGroup      bool   `json:"allow_group"`
-	AllowDiscussion bool   `json:"allow_discussion"`
-	AllowChatroom   bool   `json:"allow_chatroom"`
-	AllowFs         bool   `json:"allow_fs"`
-	BehaviorPrompt  string `json:"behavior_prompt"`
-	NodeID          string `json:"node_id"`
+	AllowPrivate    bool        `json:"allow_private"`
+	AllowGroup      bool        `json:"allow_group"`
+	AllowDiscussion bool        `json:"allow_discussion"`
+	AllowChatroom   bool        `json:"allow_chatroom"`
+	AllowFs         bool        `json:"allow_fs"`
+	BehaviorPrompt  string      `json:"behavior_prompt"`
+	// WorkDir 是 agent 子进程的工作目录根（owner 在 web 名片里配置）。
+	// Valid=false = 清除（回退设备端默认目录）。
+	WorkDir         pgtype.Text `json:"work_dir"`
+	NodeID          string      `json:"node_id"`
 }
 
 // 权限写入：owner 在设备名片里改自己的 agent。WHERE 只认 node_id，
@@ -1650,6 +1657,7 @@ func (q *Queries) UpdateRongCloudNodeAgentPermission(ctx context.Context, arg Up
 		arg.AllowChatroom,
 		arg.AllowFs,
 		arg.BehaviorPrompt,
+		arg.WorkDir,
 		arg.NodeID,
 	)
 	var i RongcloudNode
@@ -1673,6 +1681,7 @@ func (q *Queries) UpdateRongCloudNodeAgentPermission(ctx context.Context, arg Up
 		&i.AllowChatroom,
 		&i.AllowFs,
 		&i.BehaviorPrompt,
+		&i.WorkDir,
 	)
 	return i, err
 }

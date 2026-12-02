@@ -39,6 +39,12 @@ export interface AgentPermissionEntry {
   allowFs?: boolean;
   /** 服务端已拼好的生效值（用户没改时是平台默认模板）。空串 = 不下发。 */
   behaviorPrompt: string;
+  /**
+   * owner 配置的 agent 工作目录根（web 设备名片）。undefined = 未配置
+   * （旧服务端不下发 / 用户清空过），子进程沿用 supervisor 的启动目录。
+   * 设备端在 spawn 前要再验一次目录是否存在 —— 服务端只知道字符串。
+   */
+  workDir?: string;
   /** control 行的版本号；仅用于排障，不参与任何判定。 */
   version: number;
 }
@@ -129,6 +135,7 @@ export function parseControlPermissions(raw: unknown, now: number = Date.now()):
       allowChatroom: asBool(row.allowChatroom) ?? asBool(row.allow_chatroom),
       allowFs: asBool(row.allowFs) ?? asBool(row.allow_fs),
       behaviorPrompt: asString(row.behaviorPrompt) || asString(row.behavior_prompt),
+      workDir: asString(row.workDir) || asString(row.work_dir) || undefined,
       version: asNumber(row.version),
     });
   }
@@ -243,6 +250,7 @@ export function permissionSignature(snapshot: PermissionSnapshot | null): string
       a.allowChatroom ?? null,
       a.allowFs ?? null,
       a.behaviorPrompt,
+      a.workDir ?? null,
       a.version,
     ])
     .sort((left, right) => String(left[1] ?? left[0]).localeCompare(String(right[1] ?? right[0])));
@@ -300,6 +308,10 @@ export function mergePermissionSnapshot(
     const merged: AgentPermissionEntry = {
       ...entry,
       behaviorPrompt: legacy && !entry.behaviorPrompt ? prior.behaviorPrompt : entry.behaviorPrompt,
+      // workDir 同 behaviorPrompt 的 legacy 语义：旧服务端整行没有权限字段时
+      // 沿用上一份，避免一次回滚把已配置的工作目录悄悄抹掉。新服务端会显式
+      // 下发空串（= 用户清空），那时以服务端为准（空串归一为 undefined）。
+      workDir: legacy && !entry.workDir ? prior.workDir : (entry.workDir || undefined),
     };
     if (entry.allowPrivate !== undefined) merged.allowPrivate = entry.allowPrivate;
     else if (prior.allowPrivate !== undefined) merged.allowPrivate = prior.allowPrivate;

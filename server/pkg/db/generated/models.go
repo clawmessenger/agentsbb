@@ -1708,6 +1708,9 @@ type RongcloudNode struct {
 	AllowFs bool `json:"allow_fs"`
 	// 该智能体的行为规范，每轮注入提示词；空串表示使用服务端默认模板。
 	BehaviorPrompt string `json:"behavior_prompt"`
+	// owner 配置的 agent 子进程工作目录根（WEB 设备名片）。NULL/空 = 未配置，
+	// 设备端用自己启动目录。只下发，不做任何服务端解释。
+	WorkDir pgtype.Text `json:"work_dir"`
 }
 
 type RongcloudNodeControl struct {
