@@ -1,18 +1,18 @@
 package rongcloud
 
-// 服务端直调 LLM 的「逐个推荐角色」快速路径。
+// 服务端直调 LLM 的「整批推荐角色」快速路径。
 //
 // 背景：setup 推荐一直走「服务端 → 融云 command → 主持设备 → agent 回合 → 回包」
-// 的链路，一批 3 个角色要等设备端一次完整 LLM 回合（2026-12-02 线上实测
-// deviceMs 19.6–51.6s，偶发 57/60s 超时）。而推荐角色是纯文本生成任务，不需要
-// 设备上的 agent 能力——服务端本来就有内部 LLM 层（pkg/llm，chat 自动标题同源）。
+// 的链路，一批角色要等设备端一次完整 LLM 回合（2026-12-02 线上实测 deviceMs
+// 19.6–51.6s，偶发 57/60s 超时）。而推荐角色是纯文本生成任务，不需要设备上的
+// agent 能力——服务端本来就有内部 LLM 层（pkg/llm，chat 自动标题同源）。
 //
-// 这里把它改成：一次只要 1 个角色（带上本批已生成的名字防重复），出一个就落库 +
-// emit 一张累计 setup_prompt(roles) 卡。前端/小程序的投影是「新卡覆盖旧卡」，
-// 累计 payload 让它们零改动地逐个追加显示；第一个角色 1–3 秒就出现。
+// 这里改成：**一次 completion 生成 3–5 个角色**（llmRoleBatchTarget），落库 +
+// emit **一张**完整的 setup_prompt(roles) 卡，用户在卡上自己勾选要哪些。实测
+// 快模型整批 1–3s；不再逐个生成——逐个推送会让部分前端产生多张累计卡堆积。
 //
-// 兜底：第一个角色就失败（网关不可用/输出不合法）时返回 false，调用方原样走
-// 设备端整批路径——行为与改造前完全一致，不引入新的失败面。
+// 兜底：整批失败（网关不可用/输出不合法）时返回 false，调用方原样走设备端
+// 整批路径——行为与改造前完全一致，不引入新的失败面。
 // 开关：env CLAW_SETUP_RECOMMEND_VIA_LLM=0|false|off 关闭，缺省开启。
 
 import (
@@ -25,16 +25,21 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgtype"
 
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/llm"
 )
 
-// llmRoleStreamTimeout 是单个角色的 LLM 调用上限。一次 completion 只产出
-// 「名字 + 120 字人设」约 150 字，正常 1–3s；冷网关/限流给到 12s，超了就认输
-// （已出的角色照常生效，剩余的交给兜底）。
-const llmRoleStreamTimeout = 12 * time.Second
+// llmRoleBatchTarget 是一次生成的角色数：给用户 3–5 个候选自己挑。
+const llmRoleBatchTarget = 5
+
+// llmRoleBatchMinRoles 是整批最少可用角色数：少于这个数视为整批失败，
+// 落回设备端路径（避免「只有 1 个可选」的残批）。
+const llmRoleBatchMinRoles = 3
+
+// llmRoleBatchTimeout 是整批一次 completion 的上限。5 个角色约 800–1000 token
+// 输出，快模型正常 1–3s；给到 20s，超了就认输走兜底。
+const llmRoleBatchTimeout = 20 * time.Second
 
 // llmRolePromptMaxRunes 是 role_prompt 落库前的硬上限（rune 口径）。产品口径
 // 120 字（运营提示词里约束），这里只做防滥用截断，不是质量校验。
@@ -55,34 +60,28 @@ func setupRecommendViaLLM() bool {
 	}
 }
 
-// llmRoleStreamInput 是逐个推荐的单次输入。
-type llmRoleStreamInput struct {
+// llmRoleBatchInput 是整批推荐的一次输入。
+type llmRoleBatchInput struct {
 	Topic                string
 	Goal                 string
 	RecommendationPrompt string
-	// BatchSize 是本批角色总数（写进提示词，让模型知道批次规模）。
+	// BatchSize 是本批要生成的角色数（写进提示词）。
 	BatchSize int
-	// Index 是本批第几个角色（0-based）。speaking_order 直接采用它，不信任
-	// 模型回的数字——服务端保证 0..N-1 连续，与设备端路径的产物形状一致。
-	Index int
-	// ExistingNames 是「本批已生成 + 续推历史」的角色名，拼进提示词防重复。
+	// ExistingNames 是「续推历史」的角色名，拼进提示词防重复。
 	ExistingNames []string
 }
 
-// llmStreamedRole 是解析后的单个角色，字段名与设备端 payload 对齐（role_id /
-// role_name / role_prompt / speaking_order），落库与 emit 复用同一套下游。
-type llmStreamedRole struct {
-	RoleID        string `json:"role_id"`
-	RoleName      string `json:"role_name"`
-	RolePrompt    string `json:"role_prompt"`
-	SpeakingOrder int    `json:"speaking_order"`
+// llmBatchedRole 是解析后的单个角色，字段名与设备端 payload 对齐（role_name /
+// role_prompt），落库与 emit 复用同一套下游。
+type llmBatchedRole struct {
+	RoleName   string `json:"role_name"`
+	RolePrompt string `json:"role_prompt"`
 }
 
-// buildLLMRoleStreamPrompt 构造单角色生成的 system/user 提示词。运营在管理端配
-// 的 RecommendationPrompt 领衔（与设备端路径同源，见
-// buildRoleRecommendPrompt 的 CLI 侧对应物），输出契约由这里钉死。
-func buildLLMRoleStreamPrompt(in llmRoleStreamInput) (string, string) {
-	system := "你是多智能体圆桌讨论的角色设计师。你只输出一个 JSON 对象，不输出任何解释、markdown 代码块或其他文字。"
+// buildLLMRoleBatchPrompt 构造整批生成的 system/user 提示词。运营在管理端配的
+// RecommendationPrompt 领衔（与设备端路径同源），输出契约由这里钉死。
+func buildLLMRoleBatchPrompt(in llmRoleBatchInput) (string, string) {
+	system := "你是多智能体圆桌讨论的角色设计师。你只输出一个 JSON 数组，不输出任何解释、markdown 代码块或其他文字。"
 
 	var b strings.Builder
 	if p := strings.TrimSpace(in.RecommendationPrompt); p != "" {
@@ -90,13 +89,13 @@ func buildLLMRoleStreamPrompt(in llmRoleStreamInput) (string, string) {
 		b.WriteString("\n\n")
 	}
 	b.WriteString(fmt.Sprintf(
-		"为下面的讨论设定设计第 %d 个讨论角色（本批共 %d 个）。\nTopic：%s\n",
-		in.Index+1, in.BatchSize, strings.TrimSpace(in.Topic)))
+		"为下面的讨论设定一次设计 %d 个讨论角色供用户挑选，角色之间立场必须互斥、视角互补。\nTopic：%s\n",
+		in.BatchSize, strings.TrimSpace(in.Topic)))
 	if g := strings.TrimSpace(in.Goal); g != "" {
 		b.WriteString("Goal：" + g + "\n")
 	}
 	if len(in.ExistingNames) > 0 {
-		b.WriteString("\n本批已有的角色（立场必须与它们互斥，名字不得重复）：\n")
+		b.WriteString("\n已有的历史角色（新角色立场必须与它们互斥，名字不得重复）：\n")
 		for i, name := range in.ExistingNames {
 			fmt.Fprintf(&b, "%d. %s\n", i+1, name)
 		}
@@ -106,12 +105,22 @@ func buildLLMRoleStreamPrompt(in llmRoleStreamInput) (string, string) {
 - role_name：2-6 个中文字，一眼能看出立场差异。
 - role_prompt：第二人称「你是……」的一段连续话，不超过 120 字：写清固定立场（可被反驳的一句话）、关注的 2-3 个具体问题、每轮必须完成的动作、发言篇幅上限。不写小标题、不分点、不换行。
 - 只设计角色本身：不替角色发言，不输出讨论内容。
-只输出这个 JSON 对象：{"role_name":"...","role_prompt":"...","speaking_order":` + fmt.Sprint(in.Index) + `}`)
+只输出这个 JSON 数组（不要外层对象）：[{"role_name":"...","role_prompt":"..."},...]`)
 	return system, b.String()
 }
 
-// extractJSONObject 从模型输出里抠出第一个完整 JSON 对象。容忍 ```json 围栏和
+// extractJSONArray 从模型输出里抠出第一个完整 JSON 数组。容忍 ```json 围栏和
 // 前后缀闲话——网关不一定守约。
+func extractJSONArray(content string) ([]byte, bool) {
+	start := strings.Index(content, "[")
+	end := strings.LastIndex(content, "]")
+	if start < 0 || end <= start {
+		return nil, false
+	}
+	return []byte(content[start : end+1]), true
+}
+
+// extractJSONObject 保留给其他调用方/测试使用（老函数，行为不变）。
 func extractJSONObject(content string) ([]byte, bool) {
 	start := strings.Index(content, "{")
 	end := strings.LastIndex(content, "}")
@@ -121,60 +130,70 @@ func extractJSONObject(content string) ([]byte, bool) {
 	return []byte(content[start : end+1]), true
 }
 
-// llmRecommendOneRole 调一次内部 LLM 层生成一个角色。返回的 role map 与设备端
-// payload 同形（无 role_id——由调用方生成；无 node_id——由 assignRoleNodes 补）。
-// 名字与本批已有角色撞车时重试一次，仍撞就接受（前端还有 seenRoleNames 跨批去重）。
-func llmRecommendOneRole(ctx context.Context, client *llm.Client, in llmRoleStreamInput, logger *slog.Logger) (map[string]interface{}, error) {
-	system, user := buildLLMRoleStreamPrompt(in)
+// llmRecommendRoleBatch 调一次内部 LLM 层生成整批角色。返回的 role map 与设备端
+// payload 同形（无 role_id——由调用方生成；无 node_id——由 assignRoleNodes 补；
+// speaking_order 由服务端按数组顺序回填 0..n-1）。输出不足 llmRoleBatchMinRoles
+// 个、或有效角色名字撞车超过一半时视为失败（调用方落回设备端路径）。
+func llmRecommendRoleBatch(ctx context.Context, client *llm.Client, in llmRoleBatchInput, logger *slog.Logger) ([]map[string]interface{}, error) {
+	system, user := buildLLMRoleBatchPrompt(in)
 	for attempt := 0; ; attempt++ {
-		callCtx, cancel := context.WithTimeout(ctx, llmRoleStreamTimeout)
+		callCtx, cancel := context.WithTimeout(ctx, llmRoleBatchTimeout)
 		content, err := client.GenerateText(callCtx, "", system, user)
 		cancel()
 		if err != nil {
 			return nil, err
 		}
-		raw, ok := extractJSONObject(content)
+		raw, ok := extractJSONArray(content)
 		if !ok {
 			if attempt == 0 {
-				logger.Warn("rongcloud: setup 推荐角色(llm) 输出无 JSON，重试一次",
-					"index", in.Index, "len", len(content))
+				logger.Warn("rongcloud: setup 推荐角色(llm-batch) 输出无数组，重试一次", "len", len(content))
 				continue
 			}
-			return nil, fmt.Errorf("llm: role output has no JSON object")
+			return nil, fmt.Errorf("llm: batch output has no JSON array")
 		}
-		var parsed llmStreamedRole
+		var parsed []llmBatchedRole
 		if err := json.Unmarshal(raw, &parsed); err != nil {
 			if attempt == 0 {
-				logger.Warn("rongcloud: setup 推荐角色(llm) JSON 解析失败，重试一次", "index", in.Index, "error", err)
+				logger.Warn("rongcloud: setup 推荐角色(llm-batch) JSON 解析失败，重试一次", "error", err)
 				continue
 			}
-			return nil, fmt.Errorf("llm: role output unparseable: %w", err)
+			return nil, fmt.Errorf("llm: batch output unparseable: %w", err)
 		}
-		name := strings.TrimSpace(parsed.RoleName)
-		prompt := strings.TrimSpace(parsed.RolePrompt)
-		if name == "" || prompt == "" {
+		roles := make([]map[string]interface{}, 0, len(parsed))
+		seen := make([]string, 0, len(parsed))
+		for _, r := range parsed {
+			name := strings.TrimSpace(r.RoleName)
+			prompt := strings.TrimSpace(r.RolePrompt)
+			if name == "" || prompt == "" {
+				continue // 单个残缺角色丢弃，不拖垮整批。
+			}
+			if runes(name) > llmRoleNameMaxRunes {
+				name = truncate(name, llmRoleNameMaxRunes)
+			}
+			if runes(prompt) > llmRolePromptMaxRunes {
+				prompt = truncate(prompt, llmRolePromptMaxRunes)
+			}
+			if duplicateName(name, seen) || duplicateName(name, in.ExistingNames) {
+				continue // 批内或与历史撞名：丢弃，宁缺毋滥。
+			}
+			seen = append(seen, name)
+			roles = append(roles, map[string]interface{}{
+				"role_name":   name,
+				"role_prompt": prompt,
+			})
+		}
+		if len(roles) < llmRoleBatchMinRoles {
 			if attempt == 0 {
-				logger.Warn("rongcloud: setup 推荐角色(llm) 字段缺失，重试一次", "index", in.Index)
+				logger.Warn("rongcloud: setup 推荐角色(llm-batch) 有效角色不足，重试一次",
+					"parsed", len(parsed), "valid", len(roles))
 				continue
 			}
-			return nil, fmt.Errorf("llm: role fields empty")
+			return nil, fmt.Errorf("llm: batch only %d valid roles (want >= %d)", len(roles), llmRoleBatchMinRoles)
 		}
-		if runes(name) > llmRoleNameMaxRunes {
-			name = truncate(name, llmRoleNameMaxRunes)
+		for i, role := range roles {
+			role["speaking_order"] = i // 服务端保证 0..n-1 连续，不信任模型数字。
 		}
-		if runes(prompt) > llmRolePromptMaxRunes {
-			prompt = truncate(prompt, llmRolePromptMaxRunes)
-		}
-		if attempt == 0 && duplicateName(name, in.ExistingNames) {
-			// 名字撞车：带更强约束再要一次。
-			logger.Warn("rongcloud: setup 推荐角色(llm) 名字与已有角色重复，重试", "index", in.Index, "name", name)
-			continue
-		}
-		return map[string]interface{}{
-			"role_name":      name,
-			"role_prompt":    prompt,
-			"speaking_order": in.Index,
-		}, nil
+		return roles, nil
 	}
 }
 
@@ -202,9 +221,9 @@ func truncate(s string, maxRunes int) string {
 // 找到」，设备端路径的 id 也由设备生成，这里同权。
 func newLLMRoleID() string { return "role_" + uuid.NewString() }
 
-// recommendSetupBatchViaLLM 是 recommendForSetupBatch 的逐个快速路径。返回
-// true = 已产出至少一个角色并 emit（调用方直接结束）；false = 一个都没出
-// （LLM 不可用/首角色失败），调用方落回设备端整批路径。
+// recommendSetupBatchViaLLM 是 recommendForSetupBatch 的整批快速路径。返回
+// true = 已产出整批角色并 emit 一张卡（调用方直接结束）；false = 失败
+// （LLM 不可用/输出不合法），调用方落回设备端整批路径。
 func (rt *discussionRuntime) recommendSetupBatchViaLLM(
 	ctx context.Context,
 	d DiscussionRecord,
@@ -232,95 +251,78 @@ func (rt *discussionRuntime) recommendSetupBatchViaLLM(
 			}
 		}
 	}
-	// expiresAt 一次算定，三张累计卡共用，避免逐个 emit 时过期时间漂移。
-	expiresAt := time.Now().Add(recommendRolesTTL)
-	recID := "roles_" + uuid.NewString()
-	rolesAll := make([]map[string]interface{}, 0, maxRoles)
-	emitted := 0
 
-	for i := 0; i < maxRoles; i++ {
-		roleStart := time.Now()
-		role, err := llmRecommendOneRole(ctx, rt.llmAssist, llmRoleStreamInput{
-			Topic:                d.Topic,
-			Goal:                 d.Goal,
-			RecommendationPrompt: recommendPrompt,
-			BatchSize:            maxRoles,
-			Index:                i,
-			ExistingNames:        existing,
-		}, logger)
-		if err != nil {
-			logger.Warn("rongcloud: setup 推荐角色(llm) 生成失败",
-				"discussionId", discussionID, "index", i, "emitted", emitted, "error", err)
-			if emitted == 0 {
-				return false // 一个都没出：整批走设备端老路径。
-			}
-			break // 出了几个算几个：本批提前收束，剩余交给换一批。
-		}
+	batchStart := time.Now()
+	roles, err := llmRecommendRoleBatch(ctx, rt.llmAssist, llmRoleBatchInput{
+		Topic:                d.Topic,
+		Goal:                 d.Goal,
+		RecommendationPrompt: recommendPrompt,
+		BatchSize:            llmRoleBatchTarget,
+		ExistingNames:        existing,
+	}, logger)
+	if err != nil {
+		logger.Warn("rongcloud: setup 推荐角色(llm-batch) 整批失败，落回设备端路径",
+			"discussionId", discussionID, "error", err)
+		return false
+	}
+
+	for _, role := range roles {
 		role["role_id"] = newLLMRoleID()
-		rolesAll = append(rolesAll, role)
-		// 形态 B：每次传**累计全量**重分配——assignRoleNodes 尊重已合法分配的
-		// node_id、给新角色补下一个空闲候选；逐个单独调会让所有角色撞同一台设备。
-		if req.nodeIDsGiven {
-			assignRoleNodes(rolesAll, candidates)
-		}
-		existing = append(existing, stringValue(role["role_name"]))
+	}
 
-		rolesJSON, _ := json.Marshal(rolesAll)
-		// 首个角色建推荐行（insertSetupRecommendation 幂等，内部吞错返回 id）；
-		// 后续角色逐个 append——一次推荐的收尾落法与整批路径同构。
-		if emitted == 0 {
-			recID = rt.insertSetupRecommendation(ctx, d, host, recID, rolesJSON, expiresAt)
-		} else if _, persistErr := rt.queries.AppendRongCloudRoleRecommendationRoles(ctx, db.AppendRongCloudRoleRecommendationRolesParams{
-			RecommendationID: recID,
-			Column2:          rolesJSON,
-			ExpiresAt:        pgtype.Timestamptz{Time: expiresAt, Valid: true},
-		}); persistErr != nil {
-			logger.Warn("rongcloud: setup 推荐角色(llm) 落库失败，停止本批",
-				"discussionId", discussionID, "index", i, "error", persistErr)
-			return emitted > 0
-		}
-		emitted++
-		logger.Info("rongcloud: setup 推荐角色(llm) 第 i 个产出",
-			"discussionId", discussionID, "index", i, "roleMs", time.Since(roleStart).Milliseconds())
+	// 形态 B：整批一次分配——assignRoleNodes 给每个角色按候选顺序补 node。
+	if req.nodeIDsGiven {
+		assignRoleNodes(roles, candidates)
+	}
 
-		// emit 一张**累计**卡：前端投影「新卡覆盖旧卡」，payload 全集让所有端
-		// 零改动地逐个追加显示。幂等键带 :attempt:seq，不与整批卡的键冲突。
-		cards := make([]map[string]interface{}, 0, len(rolesAll))
-		for _, role := range rolesAll {
-			cards = append(cards, map[string]interface{}{
-				"role_id":          stringValue(role["role_id"]),
-				"roleName":         stringValue(role["role_name"]),
-				"roleInstructions": stringValue(role["role_prompt"]),
-				"nodeId":           stringValue(role["node_id"]),
-				"selected":         true,
-			})
-		}
-		// emit 前再确认讨论还停在 configuring（逐个生成期间用户可能确认/取消）。
-		current, err := rt.repo.Get(ctx, discussionID)
-		if err != nil || current.Status != DiscussionStatusConfiguring {
-			logger.Info("rongcloud: setup 推荐角色(llm) 中断 —— 讨论状态已推进",
-				"discussionId", discussionID, "emitted", emitted)
-			return true
-		}
-		if err := rt.emitSetupPrompt(ctx, current, setupStepRoles, map[string]interface{}{
-			"step":             setupStepRoles,
-			"prompt":           "我为这个议题推荐了这些角色，勾选要参与讨论的角色并分配伙伴：",
-			"roles":            cards,
-			"recommendationId": recID,
-			"expiresAt":        expiresAt.UnixMilli(),
-			"attempt":          attempt,
-		}, setupPromptIdemPrefix+setupStepRoles+":"+discussionID+":"+intStr(attempt)+":"+intStr(i)); err != nil {
-			logger.Warn("rongcloud: setup 推荐角色(llm) emit 失败", "discussionId", discussionID, "index", i, "error", err)
-		}
+	// 一次性落库：整批一行，与设备端路径的收尾落法同构。
+	expiresAt := time.Now().Add(recommendRolesTTL)
+	rolesJSON, _ := json.Marshal(roles)
+	recID := rt.insertSetupRecommendation(ctx, d, host, "roles_"+uuid.NewString(), rolesJSON, expiresAt)
+	if recID == "" {
+		logger.Warn("rongcloud: setup 推荐角色(llm-batch) 落库失败，落回设备端路径",
+			"discussionId", discussionID)
+		return false
+	}
+
+	// emit 前确认讨论还停在 configuring（生成期间用户可能确认/取消）。
+	current, err := rt.repo.Get(ctx, discussionID)
+	if err != nil || current.Status != DiscussionStatusConfiguring {
+		logger.Info("rongcloud: setup 推荐角色(llm-batch) 中断 —— 讨论状态已推进",
+			"discussionId", discussionID)
+		return true
+	}
+
+	cards := make([]map[string]interface{}, 0, len(roles))
+	for _, role := range roles {
+		cards = append(cards, map[string]interface{}{
+			"role_id":          stringValue(role["role_id"]),
+			"roleName":         stringValue(role["role_name"]),
+			"roleInstructions": stringValue(role["role_prompt"]),
+			"nodeId":           stringValue(role["node_id"]),
+			"selected":         true,
+		})
+	}
+	// 只 emit 一张完整卡，幂等键不带序号（本 attempt 一张）。
+	if err := rt.emitSetupPrompt(ctx, current, setupStepRoles, map[string]interface{}{
+		"step":             setupStepRoles,
+		"prompt":           "我为这个议题推荐了这些角色，勾选要参与讨论的角色并分配伙伴：",
+		"roles":            cards,
+		"recommendationId": recID,
+		"expiresAt":        expiresAt.UnixMilli(),
+		"attempt":          attempt,
+	}, setupPromptIdemPrefix+setupStepRoles+":"+discussionID+":"+intStr(attempt)); err != nil {
+		logger.Warn("rongcloud: setup 推荐角色(llm-batch) emit 失败", "discussionId", discussionID, "error", err)
 	}
 
 	logger.Info("discussion: setup 角色推荐成功",
 		"discussionId", discussionID,
 		"attempt", attempt,
 		"append", req.appendMode,
-		"roles", emitted,
+		"roles", len(roles),
 		"candidates", len(candidates),
-		"via", "llm-stream",
+		"via", "llm-batch",
+		"llmMs", time.Since(batchStart).Milliseconds(),
 		"totalMs", time.Since(startedAt).Milliseconds())
 	rt.touchSetup(ctx, discussionID)
 	return true

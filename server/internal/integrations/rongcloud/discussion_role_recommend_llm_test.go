@@ -29,45 +29,44 @@ func TestSetupRecommendViaLLMFlag(t *testing.T) {
 	}
 }
 
-func TestBuildLLMRoleStreamPrompt(t *testing.T) {
-	system, user := buildLLMRoleStreamPrompt(llmRoleStreamInput{
+func TestBuildLLMRoleBatchPrompt(t *testing.T) {
+	system, user := buildLLMRoleBatchPrompt(llmRoleBatchInput{
 		Topic:                "ai 是否可以替代人类",
 		Goal:                 "辩论",
 		RecommendationPrompt: "为这个议题推荐角色，立场互斥。",
-		BatchSize:            3,
-		Index:                1,
+		BatchSize:            5,
 		ExistingNames:        []string{"技术乐观派", "人文守夜人"},
 	})
 	if system == "" || user == "" {
 		t.Fatalf("prompts must not be empty")
 	}
-	for _, want := range []string{"为这个议题推荐角色", "第 2 个", "共 3 个", "ai 是否可以替代人类", "技术乐观派", "人文守夜人", "role_prompt", "speaking_order"} {
+	for _, want := range []string{"为这个议题推荐角色", "5 个", "ai 是否可以替代人类", "技术乐观派", "人文守夜人", "role_prompt", "JSON 数组"} {
 		if !strings.Contains(system+user, want) {
 			t.Fatalf("prompt missing %q", want)
 		}
 	}
 }
 
-func TestExtractJSONObject(t *testing.T) {
+func TestExtractJSONArray(t *testing.T) {
 	cases := []struct {
 		in   string
 		want bool
 	}{
-		{`{"role_name":"x"}`, true},
-		{"```json\n{\"role_name\":\"x\"}\n```", true},
-		{"好的，这是结果：{\"role_name\":\"x\"} 请查收", true},
+		{`[{"role_name":"x"}]`, true},
+		{"```json\n[{\"role_name\":\"x\"}]\n```", true},
+		{"好的，这是结果：[{\"role_name\":\"x\"}] 请查收", true},
 		{"no json here", false},
-		{"[1,2,3]", false},
+		{`{"a":1}`, false},
 	}
 	for _, c := range cases {
-		got, ok := extractJSONObject(c.in)
+		got, ok := extractJSONArray(c.in)
 		if ok != c.want {
 			t.Fatalf("extract(%q) ok=%v want %v", c.in, ok, c.want)
 		}
 		if ok {
-			var m map[string]interface{}
-			if err := json.Unmarshal(got, &m); err != nil {
-				t.Fatalf("extract(%q) produced invalid JSON: %v", c.in, err)
+			var s []map[string]interface{}
+			if err := json.Unmarshal(got, &s); err != nil {
+				t.Fatalf("extract(%q) produced invalid JSON array: %v", c.in, err)
 			}
 		}
 	}
@@ -96,86 +95,118 @@ func fakeLLMGateway(t *testing.T, responses []string) *llm.Client {
 	return client
 }
 
-func TestLLMRecommendOneRole(t *testing.T) {
+func batchJSON(names ...string) string {
+	var b strings.Builder
+	b.WriteString("[")
+	for i, n := range names {
+		if i > 0 {
+			b.WriteString(",")
+		}
+		b.WriteString(`{"role_name":"` + n + `","role_prompt":"你是` + n + `。"}`)
+	}
+	b.WriteString("]")
+	return b.String()
+}
+
+func TestLLMRecommendRoleBatch(t *testing.T) {
 	logger := newStreamTestLogger()
 	client := fakeLLMGateway(t, []string{
-		"```json\n{\"role_name\":\"技术乐观派\",\"role_prompt\":\"你是技术乐观派，相信 AI 会放大人类能力。\",\"speaking_order\":9}\n```",
+		"```json\n" + batchJSON("技术乐观派", "人文守夜人", "质疑者", "执行派", "总结者") + "\n```",
 	})
-	role, err := llmRecommendOneRole(context.Background(), client, llmRoleStreamInput{
-		Topic: "t", BatchSize: 1, Index: 0,
+	roles, err := llmRecommendRoleBatch(context.Background(), client, llmRoleBatchInput{
+		Topic: "t", BatchSize: 5,
 	}, logger)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if got := role["role_name"]; got != "技术乐观派" {
-		t.Fatalf("role_name = %v", got)
+	if len(roles) != 5 {
+		t.Fatalf("roles = %d, want 5", len(roles))
 	}
-	// speaking_order 采用服务端传入的 Index，不信任模型输出（模型回了 9）。
-	if got := role["speaking_order"]; got != 0 {
-		t.Fatalf("speaking_order = %v, want index 0", got)
+	// speaking_order 由服务端按数组顺序回填，不信任模型输出。
+	for i, r := range roles {
+		if r["speaking_order"] != i {
+			t.Fatalf("role %d speaking_order = %v", i, r["speaking_order"])
+		}
+	}
+	if roles[0]["role_name"] != "技术乐观派" {
+		t.Fatalf("role_name = %v", roles[0]["role_name"])
 	}
 }
 
-func TestLLMRecommendOneRoleRetryOnGarbage(t *testing.T) {
+func TestLLMRecommendRoleBatchRetryOnGarbage(t *testing.T) {
 	logger := newStreamTestLogger()
 	client := fakeLLMGateway(t, []string{
 		"抱歉，我无法完成这个任务。",
-		"{\"role_name\":\"质疑者\",\"role_prompt\":\"你是质疑者。\"}",
+		batchJSON("质疑者", "执行派", "总结者"),
 	})
-	role, err := llmRecommendOneRole(context.Background(), client, llmRoleStreamInput{
-		Topic: "t", BatchSize: 1, Index: 0,
-	}, logger)
-	if err != nil {
-		t.Fatalf("unexpected error: %v (role=%v)", err, role)
-	}
-	if role["role_name"] != "质疑者" {
-		t.Fatalf("role_name = %v", role["role_name"])
-	}
-}
-
-func TestLLMRecommendOneRoleDuplicateNameRetries(t *testing.T) {
-	logger := newStreamTestLogger()
-	client := fakeLLMGateway(t, []string{
-		"{\"role_name\":\"技术乐观派\",\"role_prompt\":\"你是技术乐观派。\"}",
-		"{\"role_name\":\"执行派\",\"role_prompt\":\"你是执行派。\"}",
-	})
-	role, err := llmRecommendOneRole(context.Background(), client, llmRoleStreamInput{
-		Topic: "t", BatchSize: 1, Index: 0, ExistingNames: []string{"技术乐观派"},
+	roles, err := llmRecommendRoleBatch(context.Background(), client, llmRoleBatchInput{
+		Topic: "t", BatchSize: 5,
 	}, logger)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if role["role_name"] != "执行派" {
-		t.Fatalf("duplicate name should have been retried, got %v", role["role_name"])
+	if len(roles) != 3 || roles[0]["role_name"] != "质疑者" {
+		t.Fatalf("retry should have produced 3 roles, got %v", roles)
 	}
 }
 
-func TestLLMRecommendOneRoleTruncatesOverlongFields(t *testing.T) {
+func TestLLMRecommendRoleBatchDropsDupAndBroken(t *testing.T) {
+	logger := newStreamTestLogger()
+	// 第 2 个角色与第 1 个撞名、第 4 个残缺：都应丢弃，剩下 3 个仍达标。
+	client := fakeLLMGateway(t, []string{
+		`[{"role_name":"技术乐观派","role_prompt":"你是技术乐观派。"},{"role_name":"技术乐观派","role_prompt":"重复"},{"role_name":"执行派","role_prompt":"你是执行派。"},{"role_name":"","role_prompt":""},{"role_name":"总结者","role_prompt":"你是总结者。"}]`,
+	})
+	roles, err := llmRecommendRoleBatch(context.Background(), client, llmRoleBatchInput{
+		Topic: "t", BatchSize: 5,
+	}, logger)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(roles) != 3 {
+		t.Fatalf("valid roles = %d, want 3", len(roles))
+	}
+}
+
+func TestLLMRecommendRoleBatchTooFewFails(t *testing.T) {
+	logger := newStreamTestLogger()
+	// 两次都只回 2 个有效角色（< llmRoleBatchMinRoles=3）→ 整批失败 → 设备端兜底。
+	client := fakeLLMGateway(t, []string{
+		batchJSON("甲", "乙"),
+		batchJSON("丙", "丁"),
+	})
+	if _, err := llmRecommendRoleBatch(context.Background(), client, llmRoleBatchInput{
+		Topic: "t", BatchSize: 5,
+	}, logger); err == nil {
+		t.Fatalf("batch under min roles should fail (fallback to device path)")
+	}
+}
+
+func TestLLMRecommendRoleBatchTruncatesOverlongFields(t *testing.T) {
 	logger := newStreamTestLogger()
 	long := strings.Repeat("长", 600)
 	client := fakeLLMGateway(t, []string{
-		"{\"role_name\":\"" + strings.Repeat("名", 30) + "\",\"role_prompt\":\"" + long + "\"}",
+		`[{"role_name":"` + strings.Repeat("名", 30) + `","role_prompt":"` + long + `"},{"role_name":"乙","role_prompt":"x"},{"role_name":"丙","role_prompt":"y"}]`,
 	})
-	role, err := llmRecommendOneRole(context.Background(), client, llmRoleStreamInput{
-		Topic: "t", BatchSize: 1, Index: 0,
+	roles, err := llmRecommendRoleBatch(context.Background(), client, llmRoleBatchInput{
+		Topic: "t", BatchSize: 5,
 	}, logger)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if runes(role["role_name"].(string)) > llmRoleNameMaxRunes {
+	if runes(roles[0]["role_name"].(string)) > llmRoleNameMaxRunes {
 		t.Fatalf("role_name not truncated")
 	}
-	if runes(role["role_prompt"].(string)) > llmRolePromptMaxRunes {
+	if runes(roles[0]["role_prompt"].(string)) > llmRolePromptMaxRunes {
 		t.Fatalf("role_prompt not truncated")
 	}
 }
 
-func TestLLMRecommendOneRoleNotConfigured(t *testing.T) {
+func TestLLMRecommendRoleBatchNotConfigured(t *testing.T) {
 	logger := newStreamTestLogger()
 	// 未配置（无 key / 无 baseURL）→ 禁用客户端 → 返回错误，由调用方回退设备端。
 	client := llm.New(llm.Config{})
-	if _, err := llmRecommendOneRole(context.Background(), client, llmRoleStreamInput{
-		Topic: "t", BatchSize: 1, Index: 0,
+	if _, err := llmRecommendRoleBatch(context.Background(), client, llmRoleBatchInput{
+		Topic: "t", BatchSize: 5,
 	}, logger); err == nil {
 		t.Fatalf("disabled client should error (fallback to device path)")
 	}
