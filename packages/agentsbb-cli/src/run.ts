@@ -6,6 +6,7 @@ import { MessageDispatcher, planReadReceipt } from "./im.js";
 import { runAgentTurn, runAgentCommand } from "./agents.js";
 import { buildChatStreamFrame } from "./chat-stream.js";
 import { createModelCatalogLoader, parseAgentDefaultModelRequest, parseModelCatalogRequest } from "./model-catalog.js";
+import { createOpenCodeRouteRepairer } from "./opencode-model-route.js";
 import { decodeCommandContent } from "./protocol.js";
 import { ROLE_RECOMMEND_ACTION } from "./role-recommend.js";
 import { createAnsweredTurnStore } from "./answered-turns.js";
@@ -598,8 +599,30 @@ export async function startRunLoop(opts: StartRunLoopOpts): Promise<void> {
   // 启动参数新。排在后面的话，「用 install-service --model 装的设备」在面板上改
   // 模型依旧毫无反应 —— 正是这次要修的那个「设了没用」。`--model` 降为最后一档
   // 兜底（仍在 agent CLI 自身配置之前）。
-  const modelForTurn = (model: string | undefined): string | undefined =>
+  const modelForTurnBase = (model: string | undefined): string | undefined =>
     resolveTurnModel(model, agentDefaultModel.get(), opts.model);
+
+  // opencode 路由修复：真实模型 id 可能带展示后缀（`wb-proxy/glm-5.3-flash ·
+  // WorkBuddy-cn`），wire 上的裸路由注入会报 provider.no-route。见
+  // opencode-model-route.ts 的模块注释。修复失败/找不到映射一律透传。
+  const openCodeRouteRepairer = opts.agentName === "opencode"
+    ? createOpenCodeRouteRepairer({
+      listModels: () =>
+        runAgentCommand({
+          execPath: opts.agentExecPath,
+          argv: ["models"],
+          // 对话轮不能等 30s：10s 内列不出来就透传裸路由（与旧行为一致）。
+          timeoutMs: 10_000,
+          cwd: effectiveCwd,
+        }),
+      logger: (message) => console.error(message),
+    })
+    : null;
+  openCodeRouteRepairer?.warm();
+  const modelForTurn = async (model: string | undefined): Promise<string | undefined> => {
+    const resolved = modelForTurnBase(model);
+    return openCodeRouteRepairer ? openCodeRouteRepairer.repair(resolved) : resolved;
+  };
 
   // 会话续接：同一个「会话形态 + 会话 id」的下一轮接在该 agent 上一轮的会话上
   // （见 agent-sessions.ts）。键由 dispatcher 算好（turnSessionKey），这里只做
@@ -629,12 +652,12 @@ export async function startRunLoop(opts: StartRunLoopOpts): Promise<void> {
   };
   const turns: TurnRunner = {
     runTurn: (prompt, model, sessionKey, turnOpts) =>
-      withSessionResume(sessionKey, (resumeSessionId) => runAgentTurn({
+      withSessionResume(sessionKey, async (resumeSessionId) => runAgentTurn({
         execPath: opts.agentExecPath,
         agentName: opts.agentName,
         ...(opts.agentIdentity ? { agentIdentity: opts.agentIdentity } : {}),
         prompt,
-        model: modelForTurn(model),
+        model: await modelForTurn(model),
         // 墙钟超时只在调用方显式给时才设（角色推荐这类短回合）；常规对话轮
         // 不传 = 无总时长上限，卡死由停滞守卫收尾。
         timeoutMs: turnOpts?.timeoutMs ?? opts.turnTimeoutMs,
@@ -658,12 +681,12 @@ export async function startRunLoop(opts: StartRunLoopOpts): Promise<void> {
     // deltas into chat_stream snapshot frames. signal lets chat_stop kill
     // the agent process instead of just muting the frames.
     runTurnStreamed: (prompt, model, onDelta, signal, sessionKey, turnOpts) =>
-      withSessionResume(sessionKey, (resumeSessionId) => runAgentTurn({
+      withSessionResume(sessionKey, async (resumeSessionId) => runAgentTurn({
         execPath: opts.agentExecPath,
         agentName: opts.agentName,
         ...(opts.agentIdentity ? { agentIdentity: opts.agentIdentity } : {}),
         prompt,
-        model: modelForTurn(model),
+        model: await modelForTurn(model),
         timeoutMs: opts.turnTimeoutMs,
         cwd: effectiveCwd,
         onChunk: onDelta,
