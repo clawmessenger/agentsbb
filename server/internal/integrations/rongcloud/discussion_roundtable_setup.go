@@ -745,6 +745,16 @@ func (rt *discussionRuntime) recommendForSetupBatch(ctx context.Context, discuss
 		// main 侧：续推把上一批角色内容拼进提示词，让模型避开重复推荐。
 		recommendPrompt = withExistingRolesHint(recommendPrompt, appendRec.Roles)
 	}
+	// 逐个快速路径（服务端直调内部 LLM，见 discussion_role_recommend_llm.go）：
+	// 一次只要 1 个角色，出一个就落库 + emit 一张累计卡，第一个角色 1–3s 可见，
+	// 不再让用户干等设备端一次 20–50s 的整批回合。一个都没出（LLM 未配置 /
+	// 网关失败）时落回下面的设备端整批路径，行为与改造前完全一致。
+	if rt.llmAssist != nil && rt.llmAssist.Enabled() && setupRecommendViaLLM() {
+		if rt.recommendSetupBatchViaLLM(ctx, d, host, discussionID, attempt, req,
+			recommendPrompt, maxRoles, candidates, appendOK, appendRec, startedAt, logger) {
+			return
+		}
+	}
 	bctx, cancel := context.WithTimeout(ctx, time.Duration(timeout+5)*time.Second)
 	defer cancel()
 	payload, code := rt.nodeRequests.RecommendRoles(bctx, NodeRequestHost{

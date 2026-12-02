@@ -44,6 +44,12 @@
 //     Sends the tail of the conversation: up to 6 messages, the reply being
 //     answered capped at 3000 runes (2000 head + 1000 tail) and each older
 //     message at 800.
+//   - Discussion setup role recommendation, one role per call —
+//     server/internal/integrations/rongcloud/discussion_role_recommend_llm.go.
+//     Sends the discussion topic/goal plus the admin-configured recommendation
+//     prompt; never sends chat history or device data. One short completion per
+//     role so the first role reaches the client in seconds instead of waiting
+//     for a full device-side agent turn.
 //
 // Request shape beyond the prompts is deployment-controlled and lives in
 // Config: MaxRetries (transport budget) and DisableThinking, which appends

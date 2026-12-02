@@ -1289,6 +1289,8 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				// system host 展示名/头像从管理端配置行读。
 				DiscussionRepository: rongcloud.NewDiscussionRepository(queries, slog.Default()),
 				SystemHostConfig:     h.ClawDiscussionSystemHostConfig,
+				// 逐个推荐角色的快速路径：与 chat 自动标题同一个内部 LLM 客户端。
+				LLMAssist:            h.LLM,
 				// service=user/friend/lobster 的本地表读写（claw_lobster、
 				// claw_im_users.wechat_openid、好友边归属反查）。这三块没有现成
 				// 的 sqlc 查询（新表 / 新列），所以直接给集成层一个 DBTX；

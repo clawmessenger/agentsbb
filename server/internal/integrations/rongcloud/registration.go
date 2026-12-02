@@ -8,6 +8,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/integrations/channel"
 	"github.com/multica-ai/multica/server/internal/quota"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
+	"github.com/multica-ai/multica/server/pkg/llm"
 )
 
 type ChannelDeps struct {
@@ -39,6 +40,10 @@ type ChannelDeps struct {
 	// SystemHostConfig loads the admin-configured discussion system host
 	// (display name / avatar / node). Nil falls back to NOT_CONFIGURED.
 	SystemHostConfig func(ctx context.Context) (DiscussionSystemHostConfig, bool, error)
+	// LLMAssist 是服务端内部 LLM 层（handler 持有的同一 *llm.Client 实例）。
+	// 逐个推荐角色的快速路径（discussion_role_recommend_llm.go）用它直调模型；
+	// nil 或未配置（MULTICA_LLM_* 为空）时推荐保持设备端整批路径。
+	LLMAssist *llm.Client
 	// Quota 是讨论组/群/聊天室的创建配额服务（T01 internal/quota）。挂在
 	// discussionRuntime 上供 createRoundtableShell 硬校验；Nil 表示不启用
 	// 配额（全部放行，不引入新的失败面）。
@@ -113,6 +118,9 @@ func newRongCloudFactory(deps ChannelDeps) channel.Factory {
 			// user_confirmed 是否可跑 —— 二者必须同源，否则会出现「能力已宣告但
 			// 创建被拒」或反过来「创建放行但前端不敢用」的错位。
 			discussionRuntime.interactiveEnabled = true
+			// 逐个推荐角色的快速路径：内部 LLM 层（chat 自动标题同源），
+			// nil / 未配置时推荐自动保持设备端整批路径。
+			discussionRuntime.llmAssist = deps.LLMAssist
 			creation.workflowAvailable = discussionRuntime.roundtablePolicyAvailable
 			// 配额服务（Nil 放行）：空组直建 / 群创建 / 聊天室创建三入口共用。
 			discussionRuntime.quota = deps.Quota

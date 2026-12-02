@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/quota"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
+	"github.com/multica-ai/multica/server/pkg/llm"
 )
 
 // cancel_assignment_scan_floor：notifyCancelSafe 扫描事件流找活跃 assignment
@@ -53,6 +54,10 @@ type discussionRuntime struct {
 	// 一次推荐 = 设备端一整轮 LLM，叠加派发只会多排一轮、更慢，角色还可能翻倍。
 	// 零值可用，见 discussion_roundtable_recommend_gate.go。
 	recommendGate setupRecommendGate
+	// llmAssist 是服务端内部 LLM 层（pkg/llm，chat 自动标题同源）。逐个推荐
+	// 角色的快速路径（discussion_role_recommend_llm.go）用它直调模型，绕开
+	// 「设备端一整轮 agent 回合」的 20–50s；nil 或未配置时只走设备端路径。
+	llmAssist *llm.Client
 }
 
 // DiscussionSystemHostConfig 是管理端 system_host 配置的运行时视图（P4）。
