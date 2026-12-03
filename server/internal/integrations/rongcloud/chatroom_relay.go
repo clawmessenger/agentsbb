@@ -1785,6 +1785,24 @@ type agentPermissionSet map[string]agentPermission
 // actorRCID 为空表示「拿不到发起人」：**不豁免**，照常按开关判。缺参数不是放行
 // 理由，fail-closed 在这里优先于「尽量派发」。
 func (s agentPermissionSet) allows(rcID string, scene agentPermissionScene, actorRCID string) bool {
+	return s.allowsWithGroupMember(rcID, scene, actorRCID, false)
+}
+
+// allowsWithGroupMember 在 allows 的基础上多一条豁免：**发言人是群成员**。
+//
+// 为什么单独加一条而不是改 allows：allows 的三个调用点语义不同 —— 聊天室与
+// 讨论组 v3 没有「发言人是本群成员」这个可靠信号（讨论组轮次由系统按
+// speaking_order 推进，发起人可能是 AI），只有普通群聊的入口在派发前用
+// groupHasMember 校验过 requesterRCID 必须是群成员。把豁免收敛到这个专用入口，
+// 其余场景与既有红线测试一行不动。
+//
+// 群成员豁免的业务口径（2026-12-03 拍板）：群主把 agent 拉进群，本身就是一次
+// 授权 —— 群内成员理应能唤起它。迁移 607 的 allow_group 默认 false 只挡「被
+// 分享到别人的群」，不该让「人在群里、agent 也在群里，却谁都叫不动」。
+// 判定顺序：找不到节点行仍 fail-closed；已认领且群成员豁免成立即放行；否则
+// 原样回落到 allowGroup 等场景开关。设备主人仍可用群主「暂停 OpenClaw」或把
+// agent 移出群来收回授权 —— 收紧手段没有被拿掉。
+func (s agentPermissionSet) allowsWithGroupMember(rcID string, scene agentPermissionScene, actorRCID string, actorIsGroupMember bool) bool {
 	perm, ok := s[rcID]
 	if !ok {
 		return false
@@ -1793,6 +1811,9 @@ func (s agentPermissionSet) allows(rcID string, scene agentPermissionScene, acto
 		return true
 	}
 	if actorRCID != "" && perm.claimedBy != "" && perm.claimedBy == actorRCID {
+		return true
+	}
+	if scene == sceneGroup && actorIsGroupMember {
 		return true
 	}
 	switch scene {
@@ -1953,9 +1974,16 @@ func (rt *discussionRuntime) agentPermissions(ctx context.Context, rcIDs []strin
 // actorRCID 是「这次派发为谁的意图服务」，原样透传给 allows 做主人豁免判定；
 // 传空串表示拿不到发起人，此时不豁免（见 allows 的说明）。
 func filterMembersByPermission(members []relayMember, perms agentPermissionSet, scene agentPermissionScene, actorRCID string) []relayMember {
+	return filterMembersByPermissionWithGroupMember(members, perms, scene, actorRCID, false)
+}
+
+// filterMembersByPermissionWithGroupMember 与 filterMembersByPermission 相同，
+// 差别只在把「发言人是群成员」信号透传给 allowsWithGroupMember。
+// 目前仅普通群聊派发链路（group_relay.go）传 true，其余调用保持原行为。
+func filterMembersByPermissionWithGroupMember(members []relayMember, perms agentPermissionSet, scene agentPermissionScene, actorRCID string, actorIsGroupMember bool) []relayMember {
 	out := make([]relayMember, 0, len(members))
 	for _, member := range members {
-		if !perms.allows(member.rcID, scene, actorRCID) {
+		if !perms.allowsWithGroupMember(member.rcID, scene, actorRCID, actorIsGroupMember) {
 			continue
 		}
 		out = append(out, member)

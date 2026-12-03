@@ -146,8 +146,12 @@ func newPermHub(rt *discussionRuntime) *chatroomRelayHub {
 
 // ---- A1：群聊 --------------------------------------------------------------
 
-// TestGroupRelayPermissionGate_FiltersSpeakers 钉住「群聊里 allow_group=false 的
-// agent 被从 speakers 里摘掉」。
+// TestGroupRelayPermissionGate_FiltersSpeakers 钉住群聊派发的成员选择。
+//
+// 2026-12-03 口径变更：发起人 rc_requester 是群成员，群成员身份本身构成授权
+// （群主把 agent 拉进群即认可群内成员可唤起它），allow_group=false 的存量节点
+// 不再被摘掉。原先期望「只剩 allow_group=true 的那个」的旧规则已被推翻；
+// 「非群成员/拿不到发起人 → fail-closed」仍由底层 allows 用例守住。
 func TestGroupRelayPermissionGate_FiltersSpeakers(t *testing.T) {
 	env := newPermEnv(t)
 	allowed := env.seedAgent(t, "perm-grp-on-"+uniqueID("t"), "owner-1", permFlags{Group: true}, "")
@@ -167,23 +171,26 @@ func TestGroupRelayPermissionGate_FiltersSpeakers(t *testing.T) {
 	}
 	data, _ := result.data.(map[string]interface{})
 	speakers, _ := data["speakers"].(int)
-	if speakers != 1 {
-		t.Fatalf("speakers = %v, want 1（只有 allow_group=true 的那个）", data["speakers"])
+	if speakers != 2 {
+		t.Fatalf("speakers = %v, want 2（群成员发起时两个都放行，含 allow_group=false 的存量节点）", data["speakers"])
 	}
 }
 
-// TestGroupRelayPermissionGate_AllDeniedIs409 钉住「全员被过滤 → 409，且文案是
-// 既有的那句」。空列表不能走到「当前无法发起对话」那条兜底 409 —— 两句话对用户
-// 含义不同：前者是「没人有权限」，后者是「系统忙」。
+// TestGroupRelayPermissionGate_AllDeniedIs409 钉住「群里没有可发言 AI → 409，
+// 且文案是既有的那句」。空列表不能走到「当前无法发起对话」那条兜底 409 ——
+// 两句话对用户含义不同：前者是「群里没有 AI」，后者是「系统忙」。
+//
+// 2026-12-03 口径变更：原先这个用例靠「两台 agent 的 allow_group 都关掉」制造
+// 全员被过滤；但群成员发起时群成员身份已构成授权，开关关不掉它们，这个前提
+// 不再成立。改为真正没有 AI 成员（aiMembers 为空）来触发同一条 409 文案。
 func TestGroupRelayPermissionGate_AllDeniedIs409(t *testing.T) {
 	env := newPermEnv(t)
-	a := env.seedAgent(t, "perm-grp-x-"+uniqueID("t"), "owner-1", permFlags{Group: false}, "")
-	b := env.seedAgent(t, "perm-grp-y-"+uniqueID("t"), "owner-1", permFlags{}, "")
 	resetAgentPermissionCache()
 
 	hub := newPermHub(permRelayRuntime(env.queries, testLogger()))
-	aiMembers := []GroupMember{{UserID: a.RongcloudUserID}, {UserID: b.RongcloudUserID}}
-	allMembers := append([]GroupMember{{UserID: "rc_requester"}}, aiMembers...)
+	// 群里没有任何 AI 成员（只有发起人自己）—— 真正无可发言者。
+	aiMembers := []GroupMember{}
+	allMembers := []GroupMember{{UserID: "rc_requester"}}
 
 	result := hub.StartGroupRelay(context.Background(), "g-perm-all-"+uniqueID("t"), "rc_requester", "大家好", allMembers, aiMembers, nil, false)
 	if result.code != 409 {
@@ -688,10 +695,11 @@ func TestFilterMembersByPermission_PassesActor(t *testing.T) {
 }
 
 // TestGroupRelayPermissionGate_OwnerExemptionApplies 是群聊入口的接线验证：
-// 同一条消息，发起人是主人 → 200，发起人是别人 → 409。
+// 2026-12-03 起群成员身份即授权，发起人是主人 / 是别的群成员 → 都 200。
+// 非群成员被入口的 groupHasMember 拦 403（另一个测试覆盖），不在这里。
 //
 // 两组各自的 hub 是新建的（sessions 空）：同一个 hub 上第二次调用会因为「上一条
-// 中继还在跑」走排队分支返回 200，让负向断言假绿。
+// 中继还在跑」走排队分支返回 200，让第二组断言假绿。
 func TestGroupRelayPermissionGate_OwnerExemptionApplies(t *testing.T) {
 	env := newPermEnv(t)
 	ownerRC := "rc_owner_" + uniqueID("t")
@@ -718,12 +726,16 @@ func TestGroupRelayPermissionGate_OwnerExemptionApplies(t *testing.T) {
 		}
 	})
 
-	t.Run("发起人是别人 → 仍然拒绝", func(t *testing.T) {
+	t.Run("发起人是别的群成员 → 2026-12-03 起放行", func(t *testing.T) {
 		hub := newPermHub(permRelayRuntime(env.queries, testLogger()))
 		result := hub.StartGroupRelay(context.Background(), "g-owner-exempt-x-"+uniqueID("t"),
 			strangerRC, "大家好", allMembers, aiMembers, nil, false)
-		if result.code != 409 {
-			t.Fatalf("stranger-initiated relay must stay denied, got %d (%s)", result.code, result.message)
+		if result.code != 200 {
+			t.Fatalf("群成员发起的 relay 应放行, got %d (%s)", result.code, result.message)
+		}
+		data, _ := result.data.(map[string]interface{})
+		if speakers, _ := data["speakers"].(int); speakers != 1 {
+			t.Fatalf("speakers = %v, want 1", data["speakers"])
 		}
 	})
 }

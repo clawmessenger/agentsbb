@@ -135,9 +135,13 @@ func TestGroupRelayMentionDispatch(t *testing.T) {
 	}
 }
 
-// TestGroupRelayMentionTargetWithoutPermissionFallsBack 钉住最危险的一条：@ 到
-// 「在这个场景没有发言权」的 agent 时，**不能**变成用户可见的错误（409），
-// 必须回 200、回退到有权限的成员、并带 mentionFallback。
+// TestGroupRelayMentionTargetWithoutPermissionFallsBack 钉住 @ 定向永远不会变成
+// 用户可见的错误（409）：要么命中目标、要么回退全员，两种都是 200。
+//
+// 2026-12-03 口径变更：群成员发起时所有群内 agent 都算授权，「@ 到无权限者」的
+// 前提不再成立 —— 两台 agent（含 allow_group=false 的存量节点）都能被定向命中。
+// 「定向目标被滤掉 → 回退全员 + mentionFallback」的兜底逻辑本身仍由
+// TestResolveRelayDispatch（mention_targets_test.go，非群成员 actor）守住，没丢覆盖。
 func TestGroupRelayMentionTargetWithoutPermissionFallsBack(t *testing.T) {
 	env := newPermEnv(t)
 	allowed := env.seedAgent(t, "mention-on-"+uniqueID("t"), "owner-1", permFlags{Group: true}, "")
@@ -151,16 +155,16 @@ func TestGroupRelayMentionTargetWithoutPermissionFallsBack(t *testing.T) {
 	}
 	allMembers := append([]GroupMember{{UserID: "rc_requester"}}, aiMembers...)
 
-	t.Run("@ 到无发言权者 → 200 + 回退到有权限的成员 + fallback", func(t *testing.T) {
+	t.Run("@ 到 allow_group=false 的存量节点 → 群成员发起时同样定向命中", func(t *testing.T) {
 		result := hub.StartGroupRelay(context.Background(), "g-mention-deny-"+uniqueID("t"),
 			"rc_requester", "@关掉的 你说", allMembers, aiMembers,
 			[]string{denied.RongcloudUserID}, false)
 		speakers, fallback := relayReplyNumbers(t, result)
 		if speakers != 1 {
-			t.Fatalf("speakers = %d, want 1（只剩有权限的那个）", speakers)
+			t.Fatalf("speakers = %d, want 1（群成员豁免后定向命中）", speakers)
 		}
-		if !fallback {
-			t.Fatalf("mentionFallback 应为 true（定向被权限滤掉，已回退全员）")
+		if fallback {
+			t.Fatalf("mentionFallback 应为 false（定向成功递出，不再回退）")
 		}
 	})
 
