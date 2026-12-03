@@ -1392,13 +1392,83 @@ func relayHistoryWindow(history []relayRound, viewerRole string, fallbackN int) 
 	return out
 }
 
+// relayHistoryWindowKeepUserText 是 relayHistoryWindow 的群聊专用变体：用户消息
+// 不参与「自己上次发言」锚点裁剪，agent 回复仍按锚点裁。
+//
+// 为什么要分开裁：用户说的每句话都是整场对话的诉求锚点，不该因为某位 agent 恰好
+// 在那之后发过言就永远看不到它（线上 2026-12-03：用户 11 点前布置的话，被 dsh
+// 连着几句发言的锚点整段裁掉，agent 答非所问）。但 agent 自己的回复必须保留
+// 「自己上次发言 → 现在」的裁法 —— 全量累计时，模型会把别人前几轮的立场当成
+// 自己说过的话复述（越聊越像同一个人）。
+//
+// 与 relayHistoryWindow 相同：窗口尾部恒等于 history 尾部（buildPrompt 的
+// 「接住上一位」依赖这一点）；返回新切片，不改传入的 history；silent 占位不进历史。
+// 预算取舍仍由 relayHistoryBlock 负责（从新到旧装，装不下丢最旧的）。
+func relayHistoryWindowKeepUserText(history []relayRound, viewerRole string, fallbackN int) []relayRound {
+	if len(history) == 0 {
+		return nil
+	}
+	startRound, startReply := -1, -1
+	// agent 回复的锚点：viewer 最后一次发言所在轮 + 该轮的最后一条。
+	if viewerRole != "" {
+		for i := len(history) - 1; i >= 0 && startRound < 0; i-- {
+			replies := history[i].replies
+			for j := len(replies) - 1; j >= 0; j-- {
+				if replies[j].roleName == viewerRole {
+					startRound, startReply = i, j
+					break
+				}
+			}
+		}
+	}
+	if startRound < 0 {
+		if fallbackN <= 0 {
+			fallbackN = 1
+		}
+		remaining := fallbackN
+		for i := len(history) - 1; i >= 0 && startRound < 0; i-- {
+			n := len(history[i].replies)
+			if n == 0 {
+				continue
+			}
+			if n >= remaining {
+				startRound, startReply = i, n-remaining
+				break
+			}
+			remaining -= n
+		}
+		if startRound < 0 {
+			startRound, startReply = 0, 0
+		}
+	}
+	// 与 relayHistoryWindow 的关键差别：从 0 遍历（而不是从 startRound），
+	// 所有轮次的 userText 都保留；只有 agent 回复按锚点裁。
+	out := make([]relayRound, 0, len(history))
+	for i := 0; i < len(history); i++ {
+		from := 0
+		switch {
+		case i < startRound:
+			from = len(history[i].replies) // 锚点之前：agent 回复全丢，用户消息保留
+		case i == startRound:
+			from = startReply
+		}
+		round := relayRound{userText: history[i].userText}
+		if from < len(history[i].replies) {
+			round.replies = append([]relayReply(nil), history[i].replies[from:]...)
+		}
+		out = append(out, round)
+	}
+	return out
+}
+
 // relayHistoryBlock 把最近若干轮已完成对话渲染成提示词里的上下文段。空历史、
 // 零预算返回空串（整段省略）。只渲染装得进 budget 的**最新**轮次：装不下的旧
 // 轮次直接丢弃 —— 宁可少给上下文，也不能把提示词撑过 CLI 的 argv 上限（见
 // relayPromptContextLimit）。
 //
-// viewerRole / fallbackN 决定**看到哪一段**：先按 relayHistoryWindow 裁出
-// viewer 自己的窗口，再做预算取舍。顺序不能反 —— 窗口是「该不该看到」，预算是
+// viewerRole / fallbackN 决定**看到哪一段**：群聊链路先按
+// relayHistoryWindowKeepUserText 裁出窗口（用户消息全留、agent 回复按自己上次
+// 发言裁），再做预算取舍。顺序不能反 —— 窗口是「该不该看到」，预算是
 // 「装不装得下」；先按预算装完再裁窗口，会把别人轮次的话头算进额度里。
 //
 // 措辞是「把话头往下带」而不是「不要复述」：接龙本来就要求承接前文，明说
@@ -1407,7 +1477,7 @@ func relayHistoryBlock(history []relayRound, budget int, viewerRole string, fall
 	if len(history) == 0 || budget <= 0 {
 		return ""
 	}
-	history = relayHistoryWindow(history, viewerRole, fallbackN)
+	history = relayHistoryWindowKeepUserText(history, viewerRole, fallbackN)
 	if len(history) == 0 {
 		return ""
 	}
