@@ -162,6 +162,20 @@ describe("会话失效的自愈判据", () => {
     )).toBe(true);
   });
 
+  it("认出 codex 跨 provider 续接被拒（切模型后自动重开会话）", () => {
+    // 2026-12-03 实测：codex 0.169 线程创建时绑定 provider，用户把模型从
+    // quukk_direct 切到 wb-proxy 后 thread/resume 报 -32600。
+    // 这是「这个 id 在当前配置下用不了」，必须清 id 用新会话重跑。
+    expect(isStaleSessionError(new Error(
+      "Error: thread/resume: thread/resume failed: failed to load configuration: "
+      + "Cannot change this thread's model provider from `quukk_direct` to `wb-proxy` on resume. (code -32600)",
+    ))).toBe(true);
+    // 大小写 / provider 名不同也要认（i 标志 + 不绑定具体 provider 名）
+    expect(isStaleSessionError(
+      new Error("cannot change this thread's model provider from `wb-proxy` to `quukk_direct`"),
+    )).toBe(true);
+  });
+
   it("普通失败不误判（否则会把 agent 的活重跑两遍）", () => {
     expect(isStaleSessionError(new Error("429 rate limit exceeded"))).toBe(false);
     expect(isStaleSessionError(new Error("agent exited with code 1"))).toBe(false);

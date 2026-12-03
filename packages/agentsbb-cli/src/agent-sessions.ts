@@ -63,7 +63,13 @@ export function isStaleSessionError(err: unknown): boolean {
   // `no saved copy of session` 是 grok 的原话（2026-11-18 实测：--resume 一个不
   // 存在的 id → exit 1 + 这句）；`session "…" not found` 是 kimi 的原话。
   // 漏掉任何一句，对应 agent 在这个群/私聊里会永久带着死 id、每轮都失败。
-  return /no rollout found|no conversation found|no saved session|no saved copy of session|session (?:id )?(?:.* )?not found|not found.*session id|unknown session|invalid session|session .* (?:does not exist|has expired)/i
+  //
+  // codex 0.169 的 `Cannot change this thread's model provider ... on resume`
+  // （2026-12-03 实测，code -32600）：线程创建时绑定 provider，用户把模型切到
+  // 另一个 provider（如 quukk_direct → wb-proxy）后再续接旧线程会被 Codex 拒绝。
+  // 它和「会话不存在」同属「这个 id 在当前配置下用不了」——清掉 id、当场用新会话
+  // 重跑（run.ts:withSessionResume 已有该自愈）即可自动恢复，不必让用户手动 /new。
+  return /no rollout found|no conversation found|no saved session|no saved copy of session|session (?:id )?(?:.* )?not found|not found.*session id|unknown session|invalid session|session .* (?:does not exist|has expired)|cannot change this thread's model provider/i
     .test(message);
 }
 
