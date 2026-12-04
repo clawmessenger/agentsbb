@@ -3,6 +3,15 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+
+// WEB-079：图片下载在单测里替换为可控桩，避免真实网络请求。
+vi.mock("./image-input.js", () => ({
+  downloadImages: vi.fn(async (urls: string[], names: string[]) =>
+    urls.map((url, i) => ({ url, name: names[i] || "", path: `/tmp/agentsbb-inbox-images/mock-${i}.png` }))),
+  buildImagePrompt: vi.fn((images: Array<{ path: string; name: string }>) => images.length
+    ? `【用户随消息发送的图片 · 系统注入】\n1. ${images[0].path}${images[0].name ? `（${images[0].name}）` : ""}`
+    : ""),
+}));
 import { ARGV_PROMPT_MAX_CHARS } from "./agents.js";
 import type { ActivityStep } from "./agent-activity.js";
 import { isOpsTurn, MessageDispatcher, planReadReceipt, resolveTurnVenue, shouldAbortStalledTurn, turnNeedsHeartbeat, turnSessionKey } from "./im.js";
@@ -71,6 +80,30 @@ describe("MessageDispatcher single chat", () => {
     }, { runTurn: async (prompt) => `echo:${prompt}` });
     expect(deps.sent.length).toBe(1);
     expect(deps.sent[0].objectName).toBe("RC:TxtMsg");
+  });
+
+  it("WEB-079: 私聊图文同发时，图片说明与用户原话一起进入 agent prompt", async () => {
+    const deps = makeDeps();
+    const dispatcher = new MessageDispatcher({ send: deps.send });
+    const seen: string[] = [];
+    await dispatcher.handle({
+      objectName: "RC:TxtMsg",
+      fromUserId: "user-1",
+      toUserId: "node-a",
+      targetId: "node-a",
+      conversationType: 1,
+      content: JSON.stringify({
+        content: "这个图片渲染了什么",
+        imageUrl: "https://cdn.test/render.png",
+        imageUrls: ["https://cdn.test/render.png"],
+        imageNames: ["render.png"],
+      }),
+    }, { runTurn: async (prompt) => { seen.push(prompt); return "ok"; } });
+    expect(seen.length).toBe(1);
+    // 图片注入在前、用户原话在后，两者在同一轮 prompt 里。
+    expect(seen[0]).toContain("【用户随消息发送的图片 · 系统注入】");
+    expect(seen[0]).toContain("mock-0.png");
+    expect(seen[0]).toContain("这个图片渲染了什么");
   });
 
   it("replies to RC:TxtMsg with agent output as RC:TxtMsg", async () => {
