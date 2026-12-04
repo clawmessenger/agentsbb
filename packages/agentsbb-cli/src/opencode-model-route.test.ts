@@ -2,7 +2,9 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   createOpenCodeRouteRepairer,
+  matchAliasOpenCodeId,
   matchSuffixedOpenCodeId,
+  normalizeOpenCodeModelKey,
   parseOpenCodeModelIds,
 } from "./opencode-model-route.js";
 
@@ -61,6 +63,36 @@ describe("matchSuffixedOpenCodeId", () => {
   });
 });
 
+describe("matchAliasOpenCodeId", () => {
+  const ids = [
+    "quukk/deepseek-v4-flash",
+    "wb-proxy/deepseek-v4.1-flash · WorkBuddy-cn",
+    "wb-proxy/route/auto",
+  ];
+
+  it("omp 的 -A 变体归一到 opencode 的真实模型 id", () => {
+    expect(matchAliasOpenCodeId("quukk/DeepSeek-V4-Flash-A", ids)).toBe("quukk/deepseek-v4-flash");
+  });
+
+  it("池后缀 __wb-cn 归一到带展示后缀的真实 id", () => {
+    expect(matchAliasOpenCodeId("wb-proxy/deepseek-v4.1-flash__wb-cn", ids)).toBe(
+      "wb-proxy/deepseek-v4.1-flash · WorkBuddy-cn",
+    );
+  });
+
+  it("比较键忽略大小写、展示后缀与下划线", () => {
+    expect(normalizeOpenCodeModelKey("quukk/DeepSeek-V4-Flash-A")).toBe("quukk/deepseek-v4-flash");
+    expect(normalizeOpenCodeModelKey("wb-proxy/deepseek-v4.1-flash · WorkBuddy-cn")).toBe(
+      "wb-proxy/deepseek-v4.1-flash",
+    );
+    expect(matchAliasOpenCodeId("QUUKK/DEEPSEEK_V4_FLASH", ids)).toBe("quukk/deepseek-v4-flash");
+  });
+
+  it("真正没有对应模型时返回 null（交给兜底路由）", () => {
+    expect(matchAliasOpenCodeId("nowhere/nope", ids)).toBeNull();
+  });
+});
+
 describe("createOpenCodeRouteRepairer", () => {
   const makeRepairer = (stdout: string, opts?: { fail?: boolean }) => {
     const listModels = opts?.fail
@@ -84,9 +116,24 @@ describe("createOpenCodeRouteRepairer", () => {
     expect(listModels).toHaveBeenCalledTimes(1);
   });
 
-  it("目录里完全没有的路由原样透传", async () => {
+  it("跨运行时别名被换成 opencode 自己清单里的 id", async () => {
+    const stdout = [
+      "quukk/deepseek-v4-flash",
+      "wb-proxy/glm-5.3-flash · WorkBuddy-cn",
+      "wb-proxy/route/auto",
+    ].join("\n");
+    const { repairer } = makeRepairer(stdout);
+    expect(await repairer.repair("quukk/DeepSeek-V4-Flash-A")).toBe("quukk/deepseek-v4-flash");
+  });
+
+  it("目录里完全没有的路由落到通用兜底，不让整轮失败", async () => {
     const { repairer } = makeRepairer(SAMPLE_MODELS_OUTPUT);
-    expect(await repairer.repair("nowhere/nope")).toBe("nowhere/nope");
+    expect(await repairer.repair("nowhere/nope")).toBe("wb-proxy/route/auto");
+  });
+
+  it("清单里没有 wb-proxy/route/auto 时退到第一条 WorkBuddy-cn 变体", async () => {
+    const { repairer } = makeRepairer("wb-proxy/glm-5.3-flash · WorkBuddy-cn\nquukk/glm-5.2");
+    expect(await repairer.repair("nowhere/nope")).toBe("wb-proxy/glm-5.3-flash · WorkBuddy-cn");
   });
 
   it("undefined / 无斜杠 / 含空白的值直接透传", async () => {

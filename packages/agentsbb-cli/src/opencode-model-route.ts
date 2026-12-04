@@ -70,6 +70,47 @@ export function matchSuffixedOpenCodeId(bareRoute: string, ids: readonly string[
   return hits[0] ?? null;
 }
 
+/**
+ * 跨运行时别名归一：把不同来源的 id 折成同一个比较键，只用于查找，不改写配置。
+ *
+ * 现场（2026-12-04）：设备目录是**多运行时合并**的，omp 的
+ * `quukk/DeepSeek-V4-Flash-A` 能被面板选中并存成默认模型，但 opencode 的目录里
+ * 只有 `quukk/deepseek-v4-flash`，于是每一轮都被判 `Model unavailable`。
+ * 归一忽略大小写、展示后缀（` · ...`）、池后缀（`__wb-cn` 等）与 omp 的
+ * agent 变体标记（末尾 `-A`）；命中后换成 opencode 自己清单里的真实 id。
+ */
+export function normalizeOpenCodeModelKey(id: string): string {
+  return id
+    .split("·")[0]
+    .trim()
+    .toLowerCase()
+    .replace(/__wb-[a-z]+$/, "")
+    .replace(/-a$/, "")
+    .replace(/_/g, "-");
+}
+
+export function matchAliasOpenCodeId(route: string, ids: readonly string[]): string | null {
+  const key = normalizeOpenCodeModelKey(route);
+  if (!key) return null;
+  const hits = ids
+    .filter((id) => normalizeOpenCodeModelKey(id) === key)
+    // 带展示后缀的真实 id 优先（更可能是当前供应商实际可用的那一个）。
+    .sort((a, b) => b.length - a.length || a.localeCompare(b));
+  return hits[0] ?? null;
+}
+
+/**
+ * 彻底认不出来的 route 不能让整轮失败：挑一个 opencode 自己清单里的通用路由
+ * 兜底。优先 `wb-proxy/route/auto`（本机实测可用），其次第一个 WorkBuddy-cn
+ * 变体，最后退到清单第一条；清单为空时由调用方原样透传。
+ */
+function fallbackOpenCodeId(ids: readonly string[]): string | null {
+  return ids.find((id) => id === "wb-proxy/route/auto")
+    ?? ids.find((id) => id.includes("· WorkBuddy-cn"))
+    ?? ids[0]
+    ?? null;
+}
+
 export function createOpenCodeRouteRepairer(opts: {
   /** 执行 `opencode models` 并返回原始 stdout（由调用方负责超时与字节上限）。 */
   listModels: () => Promise<string>;
@@ -120,6 +161,16 @@ export function createOpenCodeRouteRepairer(opts: {
       if (hit) {
         logger?.(`opencode route repair: ${model} -> ${hit}`);
         return hit;
+      }
+      const alias = matchAliasOpenCodeId(model, ids);
+      if (alias && alias !== model) {
+        logger?.(`opencode route repair (alias): ${model} -> ${alias}`);
+        return alias;
+      }
+      const fallback = fallbackOpenCodeId(ids);
+      if (fallback && fallback !== model) {
+        logger?.(`opencode route repair: ${model} is not an opencode model id; falling back to ${fallback}`);
+        return fallback;
       }
       return model;
     },
