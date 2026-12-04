@@ -7,6 +7,7 @@ import { runAgentTurn, runAgentCommand } from "./agents.js";
 import { buildChatStreamFrame } from "./chat-stream.js";
 import { createModelCatalogLoader, parseAgentDefaultModelRequest, parseModelCatalogRequest } from "./model-catalog.js";
 import { createOpenCodeRouteRepairer } from "./opencode-model-route.js";
+import { fetchSuperWagieCatalog, readSuperWagieConnection } from "./superwagie-client.js";
 import { decodeCommandContent } from "./protocol.js";
 import { ROLE_RECOMMEND_ACTION } from "./role-recommend.js";
 import { createAnsweredTurnStore } from "./answered-turns.js";
@@ -457,6 +458,20 @@ export async function startRunLoop(opts: StartRunLoopOpts): Promise<void> {
     // 面板上的"当前默认"必须显示主人设的那个值（而不是 agent CLI 自己配置里的），
     // 否则用户改完再打开面板又看到旧值，等于告诉他"没生效"。
     readAgentDefaultModel: () => agentDefaultModel.get(),
+    // superwagie（犇马）没有 CLI/本地配置，目录只能从它本机 HTTP API 拿。
+    // 连接配置（含 settings.json.desktopLocalClientToken 兜底）统一由
+    // superwagie-client 读，与回合执行共用同一套鉴权。
+    ...(opts.agentName === "superwagie"
+      ? {
+          discoverHttp: async () => {
+            const catalog = await fetchSuperWagieCatalog(readSuperWagieConnection());
+            return {
+              providers: catalog.providers,
+              defaultModel: catalog.defaultModel,
+            };
+          },
+        }
+      : {}),
     logger: (message) => console.error(message),
   });
   catalogLoader.warm();

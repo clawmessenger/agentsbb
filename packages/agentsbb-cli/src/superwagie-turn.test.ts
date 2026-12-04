@@ -1,6 +1,7 @@
 import { createServer, type Server } from "node:http";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runSuperWagieTurn } from "./superwagie-turn.js";
+import { encodeSuperWagieModel } from "./superwagie-client.js";
 
 type RequestLog = { method: string; url: string; body: string };
 
@@ -82,6 +83,23 @@ describe("runSuperWagieTurn", () => {
     const promptLog = fake.log.find((l) => l.url.includes("/prompt"));
     expect(promptLog).toBeDefined();
     expect(JSON.parse(promptLog!.body).text).toBe("讲个笑话");
+  });
+
+  it("injects the selected model into POST /api/session only", async () => {
+    const fake = await startFakeSuperWagie({});
+    server = fake.server;
+    process.env.SUPERWAGIE_PORT = String(fake.port);
+    const route = `wb-proxy/${encodeSuperWagieModel("glm-5.3-flash · WorkBuddy-cn")}`;
+    await runSuperWagieTurn({ prompt: "hi", model: route });
+    const createLog = fake.log.find((l) => l.url === "/api/session" && l.method === "POST");
+    expect(createLog).toBeDefined();
+    expect(JSON.parse(createLog!.body).model).toEqual({
+      providerID: "wb-proxy",
+      id: "glm-5.3-flash · WorkBuddy-cn",
+    });
+    // prompt 请求不带 model（只在建会话时指定一次）。
+    const promptLog = fake.log.find((l) => l.url.includes("/prompt"));
+    expect(JSON.parse(promptLog!.body).model).toBeUndefined();
   });
 
   it("ignores events from other sessions", async () => {

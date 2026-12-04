@@ -2741,6 +2741,9 @@ export function runAgentTurn(opts: RunAgentTurnOpts): Promise<string> {
     return runSuperWagieTurn({
       prompt: opts.prompt,
       ...(opts.cwd ? { cwd: opts.cwd } : {}),
+      // 用户在详情面板选的默认模型（或本轮显式 model）透传给 HTTP turn runner，
+      // 由它写进 POST /api/session 的 model 字段，只作用于本次会话。
+      ...(opts.model ? { model: opts.model } : {}),
       ...(opts.onChunk ? { onChunk: opts.onChunk } : {}),
       ...(opts.signal ? { signal: opts.signal } : {}),
     });

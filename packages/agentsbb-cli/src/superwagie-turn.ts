@@ -17,56 +17,33 @@
  *   exe   / SUPERWAGIE_EXE  犇马可执行文件，服务未起时尝试拉起
  */
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { join } from "node:path";
-import { homedir } from "node:os";
-import { stateHome } from "./paths.js";
+import {
+  readSuperWagieConnection,
+  superWagieBaseURL,
+  superWagieHeaders,
+  superWagieModelRef,
+  type SuperWagieConnection,
+} from "./superwagie-client.js";
 
 export interface SuperWagieTurnOpts {
   prompt: string;
   cwd?: string;
+  /** 用户选中的模型路由 `provider/<encoded-model>`；只影响本次会话。 */
+  model?: string;
   onChunk?: (chunk: string) => void;
   signal?: AbortSignal;
 }
 
-interface SuperWagieConfig {
-  port?: string;
-  dir?: string;
-  token?: string;
-  exe?: string;
-}
-
-const DEFAULT_PORT = "60502";
 const READY_TIMEOUT_MS = 90_000;
 const POLL_INTERVAL_MS = 500;
 
-function readConfig(): SuperWagieConfig {
-  let file: SuperWagieConfig = {};
-  for (const p of [join(stateHome(), "superwagie.json"), join(homedir(), ".agentsbb", "superwagie.json")]) {
-    try {
-      if (!existsSync(p)) continue;
-      file = JSON.parse(readFileSync(p, "utf8")) as SuperWagieConfig;
-      break;
-    } catch {
-      // 配置坏了就当没有，回退到环境变量/默认值。
-    }
-  }
-  const env = process.env;
-  return {
-    port: env.SUPERWAGIE_PORT || file.port || DEFAULT_PORT,
-    dir: env.SUPERWAGIE_DIR || file.dir || "",
-    token: env.SUPERWAGIE_TOKEN || file.token || "",
-    exe: env.SUPERWAGIE_EXE || file.exe || "",
-  };
-}
-
-function baseURL(port: string): string {
-  return `http://127.0.0.1:${port}`;
-}
-
-function authHeaders(token: string): Record<string, string> {
-  return token ? { Authorization: `Bearer ${token}` } : {};
+// 连接配置统一委托给 superwagie-client：新增 settings.json.desktopLocalClientToken
+// 兜底（本机实测所有 API 都需要 Bearer token，而升级后没有 superwagie.json）。
+function readConfig(): SuperWagieConnection {
+  return readSuperWagieConnection();
 }
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
@@ -126,7 +103,7 @@ function startDetached(exe: string): void {
 async function ensureServer(
   base: string,
   headers: Record<string, string>,
-  cfg: SuperWagieConfig,
+  cfg: SuperWagieConnection,
   signal?: AbortSignal,
 ): Promise<void> {
   if (await serverAlive(base, headers, signal)) return;
@@ -233,14 +210,18 @@ async function collectStream(
 export async function runSuperWagieTurn(opts: SuperWagieTurnOpts): Promise<string> {
   if (opts.signal?.aborted) throw abortError();
   const cfg = readConfig();
-  const base = baseURL(cfg.port || DEFAULT_PORT);
-  const headers = authHeaders(cfg.token || "");
+  const base = superWagieBaseURL(cfg.port);
+  const headers = superWagieHeaders(cfg.token);
 
   await ensureServer(base, headers, cfg, opts.signal);
 
   const directory = (cfg.dir || opts.cwd || "").trim();
   const createBody: Record<string, unknown> = {};
   if (directory) createBody.location = { directory };
+  // 用户选中的模型：与犇马 UI 的 createSession({model}) 同构（opencode v2），
+  // 只作用于本次 session，不改 settings.json.defaultModel（虾说与犇马互不干扰）。
+  const modelRef = opts.model ? superWagieModelRef(opts.model) : null;
+  if (modelRef) createBody.model = modelRef;
   const createResp = await fetch(`${base}/api/session`, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...headers },
