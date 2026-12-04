@@ -1738,9 +1738,9 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	// 放 Auth 组外。方案 A 验犇马 HMAC 断言；方案 B 走标准 OIDC（授权码+PKCE+JWKS）。
 	// 两者都归到 app_id=unihub + 犇马 sub，最终签票走上面的 exchange。见
 	// internal/handler/claw_unified_identity.go 顶部。
-	r.Get("/auth/benma/assert", h.ClawBenmaAssertLogin)
-	r.Get("/auth/unihub/start", h.ClawUnihubOIDCStart)
-	r.Get("/auth/unihub/callback", h.ClawUnihubOIDCCallback)
+	r.Get("/api/auth/benma/assert", h.ClawBenmaAssertLogin)
+	r.Get("/api/auth/unihub/start", h.ClawUnihubOIDCStart)
+	r.Get("/api/auth/unihub/callback", h.ClawUnihubOIDCCallback)
 	// 微信小程序手机号登录。与 /api/login 同级公开：微信登录发生在「还没有任何
 	// 凭据」的时刻，走不了融云 command 通道（那条通道要求已连 IM，未登录连不上，
 	// 会死锁到 10s 超时报「融云连接失败」）。业务逻辑与 command 通道共用

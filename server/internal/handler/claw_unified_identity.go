@@ -1,9 +1,12 @@
 // 统一身份登录（犇马 / unihub 为唯一身份源）。两条公开路由，都是「用户还没有
 // 虾说凭据」时的入口，故放在 Auth 组外（与 web-qr 三件套、composio callback 同理）：
 //
-//	GET /auth/benma/assert       方案 A：验犇马宿主签发的 HMAC 身份断言
-//	GET /auth/unihub/start       方案 B：OIDC 授权跳转（state HMAC + PKCE S256）
-//	GET /auth/unihub/callback    方案 B：code 换 token → 验 id_token → 登录
+//	GET /api/auth/benma/assert       方案 A：验犇马宿主签发的 HMAC 身份断言
+//	GET /api/auth/unihub/start       方案 B：OIDC 授权跳转（state HMAC + PKCE S256）
+//	GET /api/auth/unihub/callback    方案 B：code 换 token → 验 id_token → 登录
+//
+// 路由用 /api/ 前缀是因为线上 nginx 只透传 /api/ 到后端，裸 /auth/ 会被 SPA
+// 兜底成首页 HTML（见 agentsbb.conf）。OIDC redirect_uri 也应配 /api/auth/unihub/callback。
 //
 // 两条最终都归到同一个虾说账号：app_id 固定 "unihub"，external_user_id 用犇马
 // 身份唯一标识 sub（user.id）。因此 A、B 两种方式进的是同一个账号，互不冲突。
