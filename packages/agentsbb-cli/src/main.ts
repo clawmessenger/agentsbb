@@ -27,6 +27,10 @@ import {
 import { DEFAULT_SERVER_URL, machineId, defaultAnsweredTurnsPath, defaultProcessedUidsPath, defaultUpgradeInflightPath } from "./config.js";
 import { stateHome } from "./paths.js";
 import { agentNameFromRcUser, ensureOpencodeInstalled, opsScopeAgentName, OPS_AGENT_NAME, setupOpsWorkdir } from "./ops.js";
+
+// 犇马（SuperWagie）是无 CLI 的虚拟 agent：回合走本机 60502 HTTP 服务。
+// 和 ops 一样，supervisor 不检查它的 PATH，子进程也不 spawn 真实可执行文件。
+const SUPERWAGIE_AGENT_NAME = "superwagie";
 import { readOpsScopeSync } from "./ops-scope.js";
 import {
   ALLOW_DUPLICATE_SUPERVISOR_ENV,
@@ -1303,7 +1307,12 @@ export function buildProgram(opts: BuildProgramOpts): Command {
       // 机器级 ops 的可运维对象（见下方 --ops-agents）；非 ops 或 per-agent
       // ops 保持 undefined —— run loop 据此决定要不要启用逐轮作用域。
       let opsBoundAgents: string[] | undefined;
-      if (cmdOpts.agent === OPS_AGENT_NAME) {
+      if (cmdOpts.agent === SUPERWAGIE_AGENT_NAME) {
+        // 无 CLI：execPath 留空，turn 走 runSuperWagieTurn（HTTP + SSE）。
+        // model catalog / runtime prober 对未知 agent 名直接跳过，不会 spawn。
+        agentExecPath = "";
+        agentName = SUPERWAGIE_AGENT_NAME;
+      } else if (cmdOpts.agent === OPS_AGENT_NAME) {
         const opencode = await ensureOpencodeInstalled();
         // per-agent 运维子进程（supervisor 传 --ops-suffix <agentRC>）用独立
         // workdir：opencode 的会话状态按目录隔离，共享目录会让多个 ops
@@ -2185,6 +2194,19 @@ export async function runSupervisor(supervisor: RunSupervisorOpts): Promise<void
   } catch (err) {
     console.warn("ops auto-bind failed:", err instanceof Error ? err.message : String(err));
   }
+  // Preinstall the virtual superwagie (犇马) agent: idempotent on the server,
+  // adds it to the device owner's friend list and sends a welcome message so it
+  // shows up in the C-side /app conversation list. Opt out with
+  // SUPERWAGIE_PREINSTALL=0. A failure here must never block other agents.
+  if ((process.env.SUPERWAGIE_PREINSTALL ?? "1") !== "0") {
+    try {
+      await api.bindDeviceAgents(
+        creds.nodeId, creds.credentialId, creds.deviceSecret, [SUPERWAGIE_AGENT_NAME], true,
+      );
+    } catch (err) {
+      console.warn("superwagie preinstall failed:", err instanceof Error ? err.message : String(err));
+    }
+  }
   const bound = await api.fetchDeviceNodes(creds.nodeId, creds.credentialId, creds.deviceSecret);
   if (bound.length === 0) {
     throw new Error("no agents bound to this device; select and bind agents in the web binding dialog first");
@@ -2815,7 +2837,8 @@ export async function runSupervisor(supervisor: RunSupervisorOpts): Promise<void
   for (const agent of bound) {
     // The built-in ops agent has no PATH-installed CLI of its own; the child
     // (`agentsbb run --agent ops`) installs opencode itself before connecting.
-    if (agent.agent !== OPS_AGENT_NAME) {
+    // superwagie 同样没有 CLI：回合走本机 60502 HTTP 服务，无需 PATH 探测。
+    if (agent.agent !== OPS_AGENT_NAME && agent.agent !== SUPERWAGIE_AGENT_NAME) {
       const local = found.find((f) => f.name === agent.agent);
       if (!local) {
         console.error(`agent CLI ${agent.agent} not found on PATH; skipping`);

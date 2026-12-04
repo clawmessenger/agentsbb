@@ -1308,6 +1308,9 @@ func (h *Handler) ClawDeviceBindAgents(w http.ResponseWriter, r *http.Request) {
 		CredentialID string   `json:"credentialId"`
 		Secret       string   `json:"secret"`
 		Agents       []string `json:"agents"`
+		// Preinstall=true 时把 agent 加进设备拥有者的好友列表并发欢迎消息，
+		// 使虚拟 agent（如 superwagie）出现在 C 端会话列表。普通 ops 绑定不带。
+		Preinstall bool `json:"preinstall"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil || req.NodeID == "" || req.CredentialID == "" || req.Secret == "" {
 		clawJSON(w, 400, 400, "缺少设备凭据", nil)
@@ -1317,7 +1320,23 @@ func (h *Handler) ClawDeviceBindAgents(w http.ResponseWriter, r *http.Request) {
 		clawJSON(w, 400, 400, "缺少要绑定的智能体", nil)
 		return
 	}
-	results, err := h.RongCloudNode.BindAgentsByDeviceCredential(r.Context(), req.NodeID, req.CredentialID, req.Secret, req.Agents)
+	var (
+		results []rongcloud.BoundAgentResult
+		err     error
+	)
+	if req.Preinstall {
+		// 预装一次只处理一个虚拟 agent；多个时退化为逐个绑定。
+		for _, agent := range req.Agents {
+			one, preErr := h.RongCloudNode.PreinstallVirtualAgentByDeviceCredential(r.Context(), req.NodeID, req.CredentialID, req.Secret, agent)
+			if preErr != nil {
+				err = preErr
+				break
+			}
+			results = append(results, one...)
+		}
+	} else {
+		results, err = h.RongCloudNode.BindAgentsByDeviceCredential(r.Context(), req.NodeID, req.CredentialID, req.Secret, req.Agents)
+	}
 	if err != nil {
 		if errors.Is(err, rongcloud.ErrInvalidDeviceCredential) {
 			clawJSON(w, 401, 401, "设备凭据无效", nil)

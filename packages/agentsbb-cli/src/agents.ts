@@ -41,6 +41,7 @@ import {
 } from "./opencode-server.js";
 import { classifyTurnError, TurnIncompleteError } from "./turn-error.js";
 import { windowsCandidateDirs } from "./win-dirs.js";
+import { runSuperWagieTurn } from "./superwagie-turn.js";
 
 // Mirrors knownAgentCLIs in server/internal/integrations/rongcloud/
 // discussion_bridge.go — keep both lists in sync.
@@ -2732,6 +2733,18 @@ export function runAgentTurn(opts: RunAgentTurnOpts): Promise<string> {
     : emitsJsonEnvelope(opts.agentName) ? ENVELOPE_MAX_OUTPUT_BYTES : DEFAULT_MAX_OUTPUT_BYTES);
 
   if (opts.signal?.aborted) return Promise.reject(new Error("agent turn aborted"));
+
+  // superwagie（犇马）没有可 spawn 的 CLI：它是本机 GUI 应用暴露的 HTTP
+  // 服务。回合走独立的 HTTP turn runner（POST session + SSE），不能落到下面
+  // 任何 spawn / ACP 分支——那些都会去找一个根本不存在的可执行文件。
+  if (opts.agentName === "superwagie") {
+    return runSuperWagieTurn({
+      prompt: opts.prompt,
+      ...(opts.cwd ? { cwd: opts.cwd } : {}),
+      ...(opts.onChunk ? { onChunk: opts.onChunk } : {}),
+      ...(opts.signal ? { signal: opts.signal } : {}),
+    });
+  }
 
   // 权限快照 → 本轮的两条限制：文件读写是否禁止、要不要注入行为规范。
   //
