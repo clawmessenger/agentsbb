@@ -125,6 +125,8 @@ async function ensureServer(
 
 interface CreateSessionResp {
   id?: string;
+  /** 犇马桌面端 2.7.x 把 opencode 响应包了一层 {data:{id,...}}。 */
+  data?: { id?: string };
 }
 
 interface StreamEvent {
@@ -232,7 +234,8 @@ export async function runSuperWagieTurn(opts: SuperWagieTurnOpts): Promise<strin
     throw new Error(`superwagie create session -> HTTP ${createResp.status}: ${await createResp.text()}`);
   }
   const created = (await createResp.json()) as CreateSessionResp;
-  const sessionID = (created.id || "").trim();
+  // 兼容两种形状：opencode v2 裸响应 {id}；犇马桌面端包装层 {data:{id}}。
+  const sessionID = (created.id || created.data?.id || "").trim();
   if (!sessionID) throw new Error("superwagie create session: empty id");
 
   // 先连 SSE 事件流，再 POST prompt（见文件头注释）。

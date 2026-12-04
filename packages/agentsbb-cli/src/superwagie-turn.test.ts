@@ -8,6 +8,7 @@ type RequestLog = { method: string; url: string; body: string };
 function startFakeSuperWagie(opts: {
   chunkText?: string;
   extraSessionEvent?: boolean;
+  wrapSessionResponse?: boolean;
 }): Promise<{ server: Server; port: number; log: RequestLog[] }> {
   const log: RequestLog[] = [];
   const server = createServer((req, res) => {
@@ -22,7 +23,8 @@ function startFakeSuperWagie(opts: {
       }
       if (req.url === "/api/session" && req.method === "POST") {
         res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ id: "sess-1" }));
+        // 犇马桌面端把 opencode 响应包了一层 {data:{id}}，两种形状都要认。
+        res.end(JSON.stringify(opts.wrapSessionResponse ? { data: { id: "sess-1" } } : { id: "sess-1" }));
         return;
       }
       if (req.url && req.url.startsWith("/api/event")) {
@@ -83,6 +85,13 @@ describe("runSuperWagieTurn", () => {
     const promptLog = fake.log.find((l) => l.url.includes("/prompt"));
     expect(promptLog).toBeDefined();
     expect(JSON.parse(promptLog!.body).text).toBe("讲个笑话");
+  });
+
+  it("accepts the desktop {data:{id}} session response shape", async () => {
+    const fake = await startFakeSuperWagie({ wrapSessionResponse: true });
+    server = fake.server;
+    process.env.SUPERWAGIE_PORT = String(fake.port);
+    await expect(runSuperWagieTurn({ prompt: "hi" })).resolves.toBe("你好世界");
   });
 
   it("injects the selected model into POST /api/session only", async () => {
