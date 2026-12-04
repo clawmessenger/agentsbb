@@ -157,15 +157,20 @@ func newRongCloudFactory(deps ChannelDeps) channel.Factory {
 		} else {
 			logger.Warn("rongcloud: local IM services disabled (ChannelDeps.DB is nil) — service=user/friend/lobster/conversation will reply 503")
 		}
+		var chatroomInterject chatroomInterjectHook
+		if discussionRuntime != nil {
+			chatroomInterject = newChatroomInterjectHook(discussionRuntime)
+		}
 		return &rongcloudChannel{
-			cfg:           cfg,
-			creds:         creds,
-			client:        client,
-			systemHandler: systemHandler,
-			registrar:     deps.Registrar,
-			handler:       cfg.Handler,
-			opsChat:       deps.OpsChat,
-			logger:        logger,
+			cfg:               cfg,
+			creds:             creds,
+			client:            client,
+			systemHandler:     systemHandler,
+			registrar:         deps.Registrar,
+			handler:           cfg.Handler,
+			opsChat:           deps.OpsChat,
+			chatroomInterject: chatroomInterject,
+			logger:            logger,
 		}, nil
 	}
 }
