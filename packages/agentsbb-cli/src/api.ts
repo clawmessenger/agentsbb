@@ -309,8 +309,12 @@ export class XiachatApi {
     credentialId: string,
     secret: string,
     agents: string[],
+    preinstall = false,
   ): Promise<void> {
-    await this.request("POST", "/api/claw/device/bind-agents", { nodeId, credentialId, secret, agents });
+    await this.request("POST", "/api/claw/device/bind-agents", {
+      nodeId, credentialId, secret, agents,
+      ...(preinstall ? { preinstall: true } : {}),
+    });
   }
 
   // Runtime heartbeat: tells the server this device/agent is alive so the
