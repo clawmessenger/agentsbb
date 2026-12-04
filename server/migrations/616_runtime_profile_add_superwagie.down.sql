@@ -1,4 +1,4 @@
--- Restore the pre-615 whitelist. Existing SuperWagie rows remain valid because
+-- Restore the pre-616 whitelist. Existing SuperWagie rows remain valid because
 -- the replacement constraint is NOT VALID, but new SuperWagie profiles are
 -- blocked.
 ALTER TABLE runtime_profile DROP CONSTRAINT IF EXISTS runtime_profile_protocol_family_check;

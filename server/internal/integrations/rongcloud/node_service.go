@@ -1824,6 +1824,74 @@ func (s *NodeService) BindAgentsByDeviceCredential(ctx context.Context, machineN
 	return s.bindAgentsToMachine(ctx, machineNode, agents, "", true)
 }
 
+// PreinstallVirtualAgentByDeviceCredential 让已配对设备用机器 device credential
+// 幂等地把一个「虚拟 agent」（如 superwagie：GUI 应用，没有可探测的 CLI）绑定到
+// 本机机器节点，并把它加进设备拥有者（claimed_by_user_id）的好友列表、发一条
+// 欢迎私聊 —— 这样它会出现在 C 端 /app 的会话列表里，用户点开即可对话。
+//
+// 与 BindAgentsByDeviceCredential 的区别：后者是 supervisor 为内置 ops 自动绑定
+// 用的，传空 owner、不建好友边（节点不在任何人的会话列表里）。预装需要「可见」，
+// 因此这里从机器节点反查 owner 并建边。整条链路幂等，重复调用只会复用同一节点。
+// owner 为空或建边/发消息失败都不阻断绑定本身（best-effort）。
+func (s *NodeService) PreinstallVirtualAgentByDeviceCredential(ctx context.Context, machineNodeIDText, credentialID, secret, agent string) ([]BoundAgentResult, error) {
+	if s.queries == nil {
+		return nil, errors.New("rongcloud: database not configured")
+	}
+	agent = strings.TrimSpace(agent)
+	if agent == "" {
+		return nil, errors.New("rongcloud: empty agent")
+	}
+	machineNode, err := s.queries.GetRongCloudNodeByNodeID(ctx, machineNodeIDText)
+	if err != nil {
+		return nil, fmt.Errorf("rongcloud: get machine node: %w", err)
+	}
+	machineDevice, err := s.queries.GetRongCloudDeviceByNodeAndCredential(ctx, db.GetRongCloudDeviceByNodeAndCredentialParams{
+		NodeID:       machineNode.ID,
+		CredentialID: pgtype.Text{String: credentialID, Valid: credentialID != ""},
+	})
+	if err != nil {
+		return nil, ErrInvalidDeviceCredential
+	}
+	if !machineDevice.CredentialSecretEncrypted.Valid || s.box == nil {
+		return nil, ErrInvalidDeviceCredential
+	}
+	sealed, err := base64.StdEncoding.DecodeString(machineDevice.CredentialSecretEncrypted.String)
+	if err != nil {
+		return nil, ErrInvalidDeviceCredential
+	}
+	plain, err := s.box.Open(sealed)
+	if err != nil || !hmac.Equal([]byte(plain), []byte(secret)) {
+		return nil, ErrInvalidDeviceCredential
+	}
+
+	owner := strings.TrimSpace(machineNode.ClaimedByUserID.String)
+	results, err := s.bindAgentsToMachine(ctx, machineNode, []string{agent}, owner, true)
+	if err != nil {
+		return nil, err
+	}
+	// 好友边由 bindAgentsToMachine 在 owner 非空时自动建好（setNodeOwner）。
+	// 这里只补一条欢迎私聊，让会话立即出现在拥有者的 C 端列表里。发消息是
+	// best-effort：节点与凭据已落库，设备端照样能连上；发件人用 agent 自己的
+	// 融云账号，消息才会落进「用户 ↔ 该 agent」那条会话（见 notifyNodeRebound）。
+	if owner != "" && len(results) > 0 && s.client != nil {
+		nodeRCID := agentNodeRCUserID(agent, machineIDOf(machineNode))
+		text := fmt.Sprintf("你好，我是 %s。已预装完成，直接发消息就能开始对话。", DefaultAgentNodeName(agent))
+		if _, msgErr := s.client.sendPrivateMessage(ctx, nodeRCID, owner, objectNameText, encodeTextContent(text)); msgErr != nil {
+			s.log().Warn("rongcloud: virtual agent welcome message failed", "node_rc", nodeRCID, "error", msgErr)
+		}
+	}
+	return results, nil
+}
+
+// machineIDOf 返回机器节点的稳定机器标识：优先 machine_id 列，旧数据回退到
+// rongcloud_user_id 去掉 rc_node_ 前缀（与 bindAgentsToMachine 的口径一致）。
+func machineIDOf(machineNode db.RongcloudNode) string {
+	if machineNode.MachineID != "" {
+		return machineNode.MachineID
+	}
+	return strings.TrimPrefix(machineNode.RongcloudUserID, "rc_node_")
+}
+
 // bindAgentsToMachine resolves the machine identity and materialises one
 // node per agent, idempotent on (machine_id, ai_type). When ownerRongCloudID
 // is set, each bound agent (except the internal ops agent) is also added to
