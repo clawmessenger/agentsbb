@@ -687,6 +687,25 @@ func (s *NodeService) EnrollDeviceCredential(ctx context.Context, nodeID string)
 // binding_role === 'owner', and a missing field used to blank the
 // eligible-device set ("当前没有可参与讨论的设备"). An empty userID falls back
 // to the old workspace-wide listing without filtering for internal callers.
+// deviceOwnerFlag 给 /api/claw/nodes 下发「这台设备是不是当前账号的」标记。
+//
+// 归属真相是融云好友边，本地投影是 rongcloud_node.claimed_by_user_id。设备列表
+// 按好友边返回，好友边里既有我自己的 agent，也有别人分享过来的；后者在设备
+// 管理页应当隐藏（用户点开也运维不了），但讨论组等入口仍要用它 —— 所以这里
+// 只下发标记，由 C 端在设备管理入口自行过滤，不在接口层一刀切剔除。
+//
+// 未认领（投影为空）按「我的」处理：老数据尚未自愈时把设备藏起来，等于让用户
+// 找不到自己还能用的东西，且没有任何提示。viewerRCID 为空的内部视图同理。
+func deviceOwnerFlag(node db.RongcloudNode, viewerRCID string) (ownerID string, isOwner bool) {
+	if node.ClaimedByUserID.Valid {
+		ownerID = strings.TrimSpace(node.ClaimedByUserID.String)
+	}
+	if ownerID == "" || strings.TrimSpace(viewerRCID) == "" {
+		return ownerID, true
+	}
+	return ownerID, ownerID == strings.TrimSpace(viewerRCID)
+}
+
 func (s *NodeService) LegacyNodeRecords(ctx context.Context, userID string) ([]map[string]interface{}, error) {
 	if s.queries == nil {
 		return nil, errors.New("rongcloud: no queries")
@@ -786,6 +805,13 @@ func (s *NodeService) LegacyNodeRecords(ctx context.Context, userID string) ([]m
 			"status":          "active",
 			"created_at":      n.CreatedAt.Time,
 			"updated_at":      n.UpdatedAt.Time,
+		}
+		// 设备管理页据此只显示归属当前账号的设备；归属投影缺失时按「我的」
+		// 处理（见 deviceOwnerFlag），不把还能用的设备藏掉。
+		if userID != "" {
+			ownerID, isOwner := deviceOwnerFlag(n, userID)
+			record["owner_id"] = ownerID
+			record["is_owner"] = isOwner
 		}
 		// 讨论组的「显示侧」：这台 agent 能不能被我拉进讨论组。
 		//
