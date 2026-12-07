@@ -1,6 +1,6 @@
 {
   "name": "@quukk/agentsbb-cli",
-  "version": "1.3.76",
+  "version": "1.3.91",
   "private": true,
   "type": "module",
   "bin": {
@@ -25,6 +25,8 @@
   "devDependencies": {
     "@multica/eslint-config": "workspace:*",
     "@types/node": "catalog:",
+    "esbuild": "^0.25.12",
+    "postject": "1.0.0-alpha.6",
     "typescript": "catalog:",
     "vitest": "catalog:"
   }

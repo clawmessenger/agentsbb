@@ -17,6 +17,7 @@ import {
   permissionSignature,
   PERMISSION_FILE_ENV,
   sanitizeAgentId,
+  workDirFor,
   writeOpencodeBehaviorFile,
   writePermissionSnapshot,
   type PermissionSnapshot,
@@ -47,6 +48,7 @@ function snapshot(agents: Partial<PermissionSnapshot["agents"][number]>[], owner
       allowDiscussion: a.allowDiscussion,
       allowChatroom: a.allowChatroom,
       allowFs: a.allowFs,
+      workDir: a.workDir,
     })),
     updatedAt: 1_700_000_000_000,
   };
@@ -69,6 +71,7 @@ describe("parseControlPermissions", () => {
           allowChatroom: true,
           allowFs: false,
           behaviorPrompt: "每句话都要简短。",
+          workDir: "D:\\工作\\虾说",
         }],
       },
     }, 5);
@@ -83,6 +86,7 @@ describe("parseControlPermissions", () => {
       allowChatroom: true,
       allowFs: false,
       behaviorPrompt: "每句话都要简短。",
+      workDir: "D:\\工作\\虾说",
       version: 3,
     });
   });
@@ -90,12 +94,13 @@ describe("parseControlPermissions", () => {
   it("顶层直出与 snake_case 也认（服务端 tag 换风格不该整份失效）", () => {
     const parsed = parseControlPermissions({
       owner_user_id: OWNER,
-      agents: [{ agent: "kimi", node_id: "n2", allow_private: false, allow_fs: true }],
+      agents: [{ agent: "kimi", node_id: "n2", allow_private: false, allow_fs: true, work_dir: "/home/u/proj" }],
     });
     expect(parsed?.ownerUserId).toBe(OWNER);
     expect(parsed?.agents[0]?.nodeId).toBe("n2");
     expect(parsed?.agents[0]?.allowPrivate).toBe(false);
     expect(parsed?.agents[0]?.allowFs).toBe(true);
+    expect(parsed?.agents[0]?.workDir).toBe("/home/u/proj");
   });
 
   it("旧服务端没有这些字段时保持 undefined —— 不能默认成 false 把老设备锁死", () => {
@@ -279,7 +284,7 @@ describe("空表快照（2026-11-05 现场：控制轮询停摆把快照写成�
 
 describe("mergePermissionSnapshot —— 旧服务端/回滚不能把限制抹掉（审查 S4）", () => {
   const previous = snapshot([
-    { agent: "codex", nodeId: "n1", allowPrivate: false, allowFs: false, behaviorPrompt: "旧规范" },
+    { agent: "codex", nodeId: "n1", allowPrivate: false, allowFs: false, behaviorPrompt: "旧规范", workDir: "D:\\旧目录" },
   ]);
 
   it("响应里整行没有权限字段：沿用上一份（不能被覆盖成不限制）", () => {
@@ -291,6 +296,7 @@ describe("mergePermissionSnapshot —— 旧服务端/回滚不能把限制抹�
       allowPrivate: false,
       allowFs: false,
       behaviorPrompt: "旧规范",
+      workDir: "D:\\旧目录",
     });
   });
 
@@ -314,6 +320,17 @@ describe("mergePermissionSnapshot —— 旧服务端/回滚不能把限制抹�
   it("没有上一份时直接用本轮结果", () => {
     const next = snapshot([{ agent: "codex", nodeId: "n1", allowFs: false }]);
     expect(mergePermissionSnapshot(null, next)).toMatchObject({ ownerUserId: OWNER, agents: next.agents });
+  });
+
+  it("workDir 没下发时沿用上一份；显式下发空串 = 主人清空", () => {
+    const noWorkDir = parseControlPermissions({
+      data: { ownerUserId: OWNER, agents: [{ agent: "codex", nodeId: "n1", allowFs: true }] },
+    })!;
+    expect(mergePermissionSnapshot(previous, noWorkDir).agents[0]?.workDir).toBe("D:\\旧目录");
+    const cleared = parseControlPermissions({
+      data: { ownerUserId: OWNER, agents: [{ agent: "codex", nodeId: "n1", allowFs: true, workDir: "" }] },
+    })!;
+    expect(mergePermissionSnapshot(previous, cleared).agents[0]?.workDir).toBe("");
   });
 });
 
@@ -443,11 +460,13 @@ describe("codex 的只读参数", () => {
     expect(args).toEqual(expect.arrayContaining(["--sandbox", "read-only"]));
   });
 
-  // WEB-55（2026-11-25）：`codex exec` 默认沙箱就是 read-only，不传参数**不等于**
-  // 不限制。开关打开后必须显式 workspace-write，否则 codex 仍然只读。
-  it("未限制时显式给 workspace-write（默认只读，不传等于限制）", () => {
+  // 2026-12-01（WIN-WORKDIR，1.3.79 最终态）：未配 workDir 的 codex 回到
+  // danger-full-access（全局可写，保持「不设边界」语义）；配了 workDir 才用
+  // workspace-write + elevated 后端把写入边界锁在目录内（见 agents.ts 策略注释）。
+  // WEB-55 的「显式 workspace-write 兜底」由配了 workDir 的分支承担。
+  it("未配 workdir 时用 danger-full-access（全局可写）", () => {
     const args = buildAgentArgs("codex", "hi");
-    expect(args).toEqual(expect.arrayContaining(["--sandbox", "workspace-write"]));
+    expect(args.slice(0, 3)).toEqual(["exec", "--sandbox", "danger-full-access"]);
     expect(args).not.toContain("read-only");
   });
 
@@ -466,11 +485,11 @@ describe("codex 的只读参数", () => {
     expect(args[args.indexOf("resume") + 2]).toBe("你好");
   });
 
-  it("续接且未限制时也给 workspace-write，位置同样在 exec 之后、resume 之前", () => {
+  it("续接且未配 workdir 时用 danger-full-access，位置同样在 exec 之后、resume 之前", () => {
     const args = buildAgentArgs("codex", "你好", undefined, undefined, {
       resumeSessionId: "11111111-2222-3333-4444-555555555555",
     });
-    expect(args.slice(0, 4)).toEqual(["exec", "--sandbox", "workspace-write", "resume"]);
+    expect(args.slice(0, 4)).toEqual(["exec", "--sandbox", "danger-full-access", "resume"]);
     expect(args[args.indexOf("resume") + 1]).toBe("11111111-2222-3333-4444-555555555555");
     expect(args[args.indexOf("resume") + 2]).toBe("你好");
   });
@@ -969,5 +988,17 @@ describe("opencode 行为规范文件", () => {
     expect(behaviorPromptFor(snap, { agent: "codex" })).toBe("规则A");
     expect(behaviorPromptFor(snap, { nodeId: "zzz" })).toBe("");
     expect(behaviorPromptFor(null, { nodeId: "n1" })).toBe("");
+  });
+
+  it("workDirFor 取工作目录：nodeId 优先、agent 名兜底，未配置/无快照返回空串", () => {
+    const snap = snapshot([
+      { agent: "codex", nodeId: "n1", workDir: "D:\\工作\\虾说" },
+      { agent: "opencode", nodeId: "n2", workDir: "" },
+    ]);
+    expect(workDirFor(snap, { nodeId: "n1" })).toBe("D:\\工作\\虾说");
+    expect(workDirFor(snap, { agent: "codex" })).toBe("D:\\工作\\虾说");
+    expect(workDirFor(snap, { nodeId: "n2" })).toBe("");
+    expect(workDirFor(snap, { nodeId: "zzz" })).toBe("");
+    expect(workDirFor(null, { nodeId: "n1" })).toBe("");
   });
 });

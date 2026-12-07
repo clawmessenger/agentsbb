@@ -135,12 +135,16 @@ func TestClawNodePermission_OwnerCanWriteAndReadBack(t *testing.T) {
 	body := map[string]any{
 		"allowPrivate": false, "allowGroup": true, "allowDiscussion": true,
 		"allowChatroom": false, "allowFs": true, "behaviorPrompt": "只说事实",
+		"workDir": `D:\Desktop\工作文件\虾说`,
 	}
 	updated := testutil.Decode[clawEnvelope](t, h.ClawUpdateNodePermission,
 		permissionRequest(http.MethodPut, nodeID, "token-owner", body), http.StatusOK)
 	updData, _ := updated.Data.(map[string]any)
 	if updData["allowGroup"] != true || updData["allowChatroom"] != false || updData["behaviorPrompt"] != "只说事实" {
 		t.Fatalf("PUT response must echo the stored values, got %v", updData)
+	}
+	if updData["workDir"] != `D:\Desktop\工作文件\虾说` {
+		t.Fatalf("PUT response must echo workDir, got %v", updData["workDir"])
 	}
 
 	got := testutil.Decode[clawEnvelope](t, h.ClawGetNodePermission,
@@ -153,6 +157,9 @@ func TestClawNodePermission_OwnerCanWriteAndReadBack(t *testing.T) {
 	}
 	if data["allowGroup"] != true || data["behaviorPrompt"] != "只说事实" {
 		t.Fatalf("GET must read back the persisted values, got %v", data)
+	}
+	if data["workDir"] != `D:\Desktop\工作文件\虾说` {
+		t.Fatalf("GET must read back workDir, got %v", data["workDir"])
 	}
 	if data["defaultBehaviorPrompt"] != rongcloud.DefaultAgentBehaviorPrompt {
 		t.Fatalf("defaultBehaviorPrompt must be the server template, got %v", data["defaultBehaviorPrompt"])
@@ -265,6 +272,45 @@ func TestClawNodePermission_RejectsOverlongPrompt(t *testing.T) {
 
 // TestClawNodePermission_MissingNodeIs404 边界：节点不存在时 404，不是 500 ——
 // 前端据此区分「没这个节点」与「服务端坏了」。
+// TestClawNodePermission_WorkDirEmptyClears 钉住「工作目录传空串 = 未配置」：
+// 与 behaviorPrompt 同一口径，用户清空输入框后库里/响应里都是空串，设备端回到默认目录。
+func TestClawNodePermission_WorkDirEmptyClears(t *testing.T) {
+	h := permissionTestHandler(t)
+	nodeID := "perm-node-wdempty-" + strings.ReplaceAll(t.Name(), "/", "-")
+	seedClawUserRow(t, "claw-user-wdempty", "token-wdempty")
+	seedPermissionNode(t, nodeID, "rc_"+nodeID, "claw-user-wdempty", "", "hermes")
+
+	if resp := testutil.Call(t, h.ClawUpdateNodePermission, permissionRequest(http.MethodPut, nodeID, "token-wdempty",
+		map[string]any{"workDir": `D:\工作\虾说`})); resp.Code != http.StatusOK {
+		t.Fatalf("seed workDir: %d %s", resp.Code, resp.Text())
+	}
+	if resp := testutil.Call(t, h.ClawUpdateNodePermission, permissionRequest(http.MethodPut, nodeID, "token-wdempty",
+		map[string]any{"workDir": "  "})); resp.Code != http.StatusOK {
+		t.Fatalf("clear workDir: %d %s", resp.Code, resp.Text())
+	}
+	got := testutil.Decode[clawEnvelope](t, h.ClawGetNodePermission,
+		permissionRequest(http.MethodGet, nodeID, "token-wdempty", nil), http.StatusOK)
+	data, _ := got.Data.(map[string]any)
+	if data["workDir"] != "" {
+		t.Fatalf("workDir must be raw stored value (empty), got %v", data["workDir"])
+	}
+}
+
+// TestClawNodePermission_RejectsOverlongWorkDir 钉住工作目录 4096 字边界防护。
+func TestClawNodePermission_RejectsOverlongWorkDir(t *testing.T) {
+	h := permissionTestHandler(t)
+	nodeID := "perm-node-wdlong-" + strings.ReplaceAll(t.Name(), "/", "-")
+	seedClawUserRow(t, "claw-user-wdlong", "token-wdlong")
+	seedPermissionNode(t, nodeID, "rc_"+nodeID, "claw-user-wdlong", "", "hermes")
+
+	body := map[string]any{"workDir": strings.Repeat("d", 4097)}
+	resp := testutil.Call(t, h.ClawUpdateNodePermission,
+		permissionRequest(http.MethodPut, nodeID, "token-wdlong", body)).Want(http.StatusBadRequest)
+	if !strings.Contains(resp.Text(), "4096") {
+		t.Fatalf("message should name the limit: %s", resp.Text())
+	}
+}
+
 func TestClawNodePermission_MissingNodeIs404(t *testing.T) {
 	h := permissionTestHandler(t)
 	seedClawUserRow(t, "claw-user-404", "token-404")
@@ -337,6 +383,7 @@ func TestClawDeviceControl_DeliversAgentPermissions(t *testing.T) {
 		map[string]any{
 			"allowPrivate": true, "allowGroup": false, "allowDiscussion": true,
 			"allowChatroom": false, "allowFs": true, "behaviorPrompt": "设备侧准则",
+			"workDir": `D:\Desktop\工作文件\虾说`,
 		})); resp.Code != http.StatusOK {
 		t.Fatalf("seed permissions: %d %s", resp.Code, resp.Text())
 	}
@@ -356,7 +403,7 @@ func TestClawDeviceControl_DeliversAgentPermissions(t *testing.T) {
 	}
 	agent, _ := agents[0].(map[string]any)
 	for _, key := range []string{
-		"allowPrivate", "allowGroup", "allowDiscussion", "allowChatroom", "allowFs", "behaviorPrompt",
+		"allowPrivate", "allowGroup", "allowDiscussion", "allowChatroom", "allowFs", "behaviorPrompt", "workDir",
 	} {
 		if _, ok := agent[key]; !ok {
 			t.Fatalf("agents[0] missing %q: %v", key, agent)
@@ -368,6 +415,9 @@ func TestClawDeviceControl_DeliversAgentPermissions(t *testing.T) {
 	}
 	if agent["behaviorPrompt"] != "设备侧准则" {
 		t.Fatalf("behaviorPrompt = %v, want the effective stored value", agent["behaviorPrompt"])
+	}
+	if agent["workDir"] != `D:\Desktop\工作文件\虾说` {
+		t.Fatalf("workDir = %v, want the configured absolute path", agent["workDir"])
 	}
 }
 

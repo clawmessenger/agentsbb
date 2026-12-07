@@ -7,6 +7,8 @@ import { collectProducedArtifacts, snapshotWorkdir, type ProducedArtifact, type 
 import type { ActivityStep } from "./agent-activity.js";
 import type { AnsweredTurn, AnsweredTurnStore } from "./answered-turns.js";
 import { decodeCommandContent, encodeCommandResult } from "./protocol.js";
+// WEB-079：用户随文字一起发的图片，下载到本地后把路径注入 prompt。
+import { buildImagePrompt, downloadImages } from "./image-input.js";
 import {
   buildDiscussionCancelAck,
   parseDiscussionCancelRequest,
@@ -846,14 +848,28 @@ export class MessageDispatcher {
       // 字段还记得「用户是从谁的运维面板进来的」。管理端运维对话（服务端
       // 代理）从 2026-11-18 起也带同一字段（`{content, opsAgent}` 信封）。
       let entryAgent: string | undefined;
+      // WEB-079：图文同发时，imageUrls / imageNames 与正文在同一个 content JSON 信封里。
+      let imageUrls: string[] = [];
+      let imageNames: string[] = [];
       try {
-        const parsed = JSON.parse(msg.content) as { content?: unknown; opsAgent?: unknown };
+        const parsed = JSON.parse(msg.content) as {
+          content?: unknown; opsAgent?: unknown; imageUrl?: unknown;
+          imageUrls?: unknown; imageNames?: unknown;
+        };
         text = typeof parsed.content === "string" ? parsed.content : "";
         entryAgent = typeof parsed.opsAgent === "string" ? parsed.opsAgent : undefined;
+        const asStrings = (value: unknown): string[] =>
+          Array.isArray(value) ? value.filter((v): v is string => typeof v === "string" && v.trim().length > 0) : [];
+        imageUrls = asStrings(parsed.imageUrls);
+        if (typeof parsed.imageUrl === "string" && parsed.imageUrl.trim()) {
+          imageUrls = [parsed.imageUrl, ...imageUrls.filter((u) => u !== parsed.imageUrl)];
+        }
+        imageNames = asStrings(parsed.imageNames);
       } catch {
         return;
       }
-      if (!text) return;
+      // 纯文字（无正文、无图）不是提问，忽略。
+      if (!text && imageUrls.length === 0) return;
       // 运维会话按入口 agent 分桶：`cm-private-<对端>#<agent>`。同机所有 agent
       // 共用一个机器级 ops 账号，若都挤在 `cm-private-<对端>` 一条会话里，
       // 「codearts - 运维」和「opencode - 运维」会互相看见对方的诊断上下文
@@ -911,7 +927,25 @@ export class MessageDispatcher {
       // 智能体，没有这条抬头，模型根本无从判断用户说的是哪一个。抬头格式
       // 明确标注「系统注入」，用户原话原样跟在后面，不会被改写。
       // useModel 等命令分支已在上面截走，不会走到这里。
-      const scopedPrompt = this.deps.scopeOpsTurnText?.(text, entryAgent) ?? null;
+      let scopedPrompt = this.deps.scopeOpsTurnText?.(text, entryAgent) ?? null;
+      // WEB-079：把随文字一起发的图片下载到本地并注入 prompt。下载失败只退化成
+      // 「无图」，绝不挡住文字提问；整段标成系统注入，用户原话原样保留在后。
+      if (imageUrls.length > 0) {
+        try {
+          const downloaded = await downloadImages(imageUrls, imageNames);
+          const imagePrompt = buildImagePrompt(downloaded);
+          const skipped = downloaded.filter((image) => image.skipped);
+          if (skipped.length > 0) {
+            console.warn(`im in: skipped ${skipped.length} image(s): ${skipped.map((s) => s.skipped).join(",")}`);
+          }
+          if (imagePrompt) {
+            const userText = scopedPrompt ?? text;
+            scopedPrompt = `${imagePrompt}\n\n${userText}`;
+          }
+        } catch (err) {
+          console.warn(`im in: image download failed, continuing without images: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
       // 私聊也走流式：web 端 chat_stream 帧先逐帧渲染，完成后 command_result
       // / 卡片兜底。sendStream 缺失（测试）时退回整包回复。
       await this.runStreamedTurn({

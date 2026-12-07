@@ -41,6 +41,7 @@ import {
 } from "./opencode-server.js";
 import { classifyTurnError, TurnIncompleteError } from "./turn-error.js";
 import { windowsCandidateDirs } from "./win-dirs.js";
+import { runSuperWagieTurn } from "./superwagie-turn.js";
 
 // Mirrors knownAgentCLIs in server/internal/integrations/rongcloud/
 // discussion_bridge.go — keep both lists in sync.
@@ -512,11 +513,24 @@ const agentArgvStrategies: Readonly<Record<string, AgentArgvStrategy>> = {
     // `codex exec` 的默认沙箱就是 read-only（官方 non-interactive-mode 文档：
     // 「默认情况下，codex exec 在只读沙盒中运行」）。所以旧写法在开关打开后
     // 什么都不传，codex 依旧是只读，用户看到的就是「开了本机文件权限，会话里
-    // 还提示只读」。未限制时必须显式给 workspace-write：只放开当前工作区
-    // （agent 的 workdir）的读写，不是 danger-full-access，越界写入仍然被拒。
+    // 还提示只读」。
+    //
+    // ⚠️ 2026-12-01（WIN-WORKDIR）：按 agent 是否配了 workDir 决定沙箱策略。
+    // workDir 的语义 = 「会话默认启动目录」+「写入边界」：
+    //   - 配了 workDir：用 workspace-write，会话只能在该目录内写，越界写被拒。
+    //     Windows 上 workspace-write 依赖 elevated 沙箱后端，且 codex exec **不读**
+    //     config.toml 的 [windows] 块 —— 必须在 argv 里显式 `-c windows.sandbox=
+    //     "elevated"`（实测：config 里写了不生效、不加 -c 则 setup helper 失败、
+    //     加 -c 后目录内可写且 D:\A-project 父目录写被拒）。另外 elevated helper
+    //     在卷根下一层（如 D:\A-project）给 D:\ 授写 ACE 报 os error 5，目录再深
+    //     一层（如 D:\A-project\qa-backup-silentdrop）才正常 —— 请指向足够深的目录。
+    //   - 没配 workDir：用 danger-full-access，全局可写（保持原「不设边界」语义）。
+    // fsRestricted（用户显式禁写）优先级最高，恒 read-only。
     ...(ctx?.fsRestricted
       ? ["--sandbox", "read-only"]
-      : ["--sandbox", "workspace-write"]),
+      : ctx?.cwd
+        ? ["--sandbox", "workspace-write", "-c", 'windows.sandbox="elevated"']
+        : ["--sandbox", "danger-full-access"]),
     // WEB-057：显式把设备端全局 workdir 传给 codex，作为会话工作目录根。
     // 必须在 exec 层（resume 之前）给出：`codex exec resume <id>` 会从 rollout
     // 里恢复会话自己保存的旧 cwd，覆盖 spawn 的 cwd —— 这正是「平台换了工作目录，
@@ -2719,6 +2733,30 @@ export function runAgentTurn(opts: RunAgentTurnOpts): Promise<string> {
     : emitsJsonEnvelope(opts.agentName) ? ENVELOPE_MAX_OUTPUT_BYTES : DEFAULT_MAX_OUTPUT_BYTES);
 
   if (opts.signal?.aborted) return Promise.reject(new Error("agent turn aborted"));
+
+  // superwagie（犇马）没有可 spawn 的 CLI：它是本机 GUI 应用暴露的 HTTP
+  // 服务。回合走独立的 HTTP turn runner（POST session + SSE），不能落到下面
+  // 任何 spawn / ACP 分支——那些都会去找一个根本不存在的可执行文件。
+  if (opts.agentName === "superwagie") {
+    return runSuperWagieTurn({
+      prompt: opts.prompt,
+      ...(opts.cwd ? { cwd: opts.cwd } : {}),
+      // 用户在详情面板选的默认模型（或本轮显式 model）透传给 HTTP turn runner，
+      // 由它写进 POST /api/session 的 model 字段。模型一变就开新 session，
+      // 模型没变则复用上一轮 session（见 superwagie-turn.ts 的会话复用判定）。
+      ...(opts.model ? { model: opts.model } : {}),
+      // 会话续接：框架已按 sessionKey 从 agent-sessions 表读出上一轮 id，
+      // 这里透传进去；runner 用 onSessionId 把本轮 id 回写，下一轮就能接上。
+      ...(opts.sessionKey ? { sessionKey: opts.sessionKey } : {}),
+      ...(opts.resumeSessionId ? { resumeSessionId: opts.resumeSessionId } : {}),
+      ...(opts.onSessionId ? { onSessionId: opts.onSessionId } : {}),
+      ...(opts.onChunk ? { onChunk: opts.onChunk } : {}),
+      // 思考流：犇马 SSE 的 session.reasoning.delta → onReasoningChunk →
+      // run.ts onDelta("", reasoning) → im 层累积成 reasoningSnapshot 上屏。
+      ...(opts.onReasoningChunk ? { onReasoningChunk: opts.onReasoningChunk } : {}),
+      ...(opts.signal ? { signal: opts.signal } : {}),
+    });
+  }
 
   // 权限快照 → 本轮的两条限制：文件读写是否禁止、要不要注入行为规范。
   //

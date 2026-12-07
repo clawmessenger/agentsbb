@@ -76,15 +76,16 @@ describe("各 agent 的续接参数落在正确位置", () => {
     }
     // codex 走子命令形态：没有会话 id 时保持 `exec <prompt>`，绝不能出现 resume
     const codex = buildAgentArgs("codex", "hi", undefined, "cm-group-1", {});
-    // WEB-55：exec 之后紧跟显式的 --sandbox workspace-write（默认是 read-only）
-    expect(codex.slice(0, 4)).toEqual(["exec", "--sandbox", "workspace-write", "hi"]);
+    // 无 workDir 时保持原「不设边界」语义：exec 之后紧跟 --sandbox danger-full-access
+    // （配了 workDir 才用 workspace-write + elevated，见 buildAgentArgs 的 codex 分支）
+    expect(codex.slice(0, 4)).toEqual(["exec", "--sandbox", "danger-full-access", "hi"]);
     expect(codex).not.toContain("resume");
   });
 
   it("codex 续接是子命令形态：exec resume <id> <prompt>（prompt 必须跟在 id 后）", () => {
     const argv = buildAgentArgs("codex", "问题", undefined, "cm-group-1", { resumeSessionId: SID });
     // --sandbox 只属于 exec 这一层，必须夹在 exec 与 resume 之间（WEB-44 的位置约束）
-    expect(argv.slice(0, 6)).toEqual(["exec", "--sandbox", "workspace-write", "resume", SID, "问题"]);
+    expect(argv.slice(0, 6)).toEqual(["exec", "--sandbox", "danger-full-access", "resume", SID, "问题"]);
     // 其余开关（--json 等）仍要在，否则思考流/过程流全丢
     expect(argv).toContain("--json");
   });
@@ -159,6 +160,20 @@ describe("会话失效的自愈判据", () => {
     // kimi 2.5.2 实测原文（--session 一个不存在的 id → exit 1）
     expect(isStaleSessionError(
       new Error('error: failed to run prompt: Session "session_' + SID + '" not found.'),
+    )).toBe(true);
+  });
+
+  it("认出 codex 跨 provider 续接被拒（切模型后自动重开会话）", () => {
+    // 2026-12-03 实测：codex 0.169 线程创建时绑定 provider，用户把模型从
+    // quukk_direct 切到 wb-proxy 后 thread/resume 报 -32600。
+    // 这是「这个 id 在当前配置下用不了」，必须清 id 用新会话重跑。
+    expect(isStaleSessionError(new Error(
+      "Error: thread/resume: thread/resume failed: failed to load configuration: "
+      + "Cannot change this thread's model provider from `quukk_direct` to `wb-proxy` on resume. (code -32600)",
+    ))).toBe(true);
+    // 大小写 / provider 名不同也要认（i 标志 + 不绑定具体 provider 名）
+    expect(isStaleSessionError(
+      new Error("cannot change this thread's model provider from `wb-proxy` to `quukk_direct`"),
     )).toBe(true);
   });
 

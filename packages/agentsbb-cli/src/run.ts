@@ -6,6 +6,8 @@ import { MessageDispatcher, planReadReceipt } from "./im.js";
 import { runAgentTurn, runAgentCommand } from "./agents.js";
 import { buildChatStreamFrame } from "./chat-stream.js";
 import { createModelCatalogLoader, parseAgentDefaultModelRequest, parseModelCatalogRequest } from "./model-catalog.js";
+import { createOpenCodeRouteRepairer } from "./opencode-model-route.js";
+import { fetchSuperWagieCatalog, readSuperWagieConnection } from "./superwagie-client.js";
 import { decodeCommandContent } from "./protocol.js";
 import { ROLE_RECOMMEND_ACTION } from "./role-recommend.js";
 import { createAnsweredTurnStore } from "./answered-turns.js";
@@ -17,7 +19,7 @@ import {
 } from "./runtime-recovery.js";
 import type { StoredCredentials } from "./keystore.js";
 import type { XiachatApi } from "./api.js";
-import { loadPermissionSnapshot } from "./agent-permissions.js";
+import { loadPermissionSnapshot, workDirFor } from "./agent-permissions.js";
 import { opsScopeHeader, resolveOpsScope, withOpsScopeHeader, writeOpsScope } from "./ops-scope.js";
 import { cliVersion } from "./version.js";
 import { defaultUserModelsPath, FileUserModelStore } from "./user-models.js";
@@ -406,6 +408,24 @@ export async function startRunLoop(opts: StartRunLoopOpts): Promise<void> {
   // 产出文件上传的「凭据缺失」告警只打一次（见 uploadArtifact）。
   let artifactUploadWarned = false;
 
+  /**
+   * 工作目录：主人可在通讯录 → 智能体详情 → 权限区给这个 agent 单独配一个工作目录，
+   * 服务端随权限快照下发，这里读出来覆盖进程级的 opts.cwd。没配置（空串/旧服务端）
+   * 就用既有 opts.cwd —— 行为与升级前完全一致。
+   *
+   * 与默认模型等快照配置同口径：启动时读一次，改配置后随 agent 重启生效。
+   * 快照读失败/损坏时 workDirFor 返回空串，自动回落到 opts.cwd，不会把 agent 甩到
+   * 一个不存在的目录。
+   */
+  const snapshotWorkDir = workDirFor(loadPermissionSnapshot(), {
+    nodeId: opts.creds.nodeId,
+    agent: opts.agentName,
+  });
+  const effectiveCwd = snapshotWorkDir || opts.cwd;
+  if (snapshotWorkDir && snapshotWorkDir !== opts.cwd) {
+    console.log(`agent work dir: using configured directory ${snapshotWorkDir}`);
+  }
+
   // 主人给这台 agent 设置的默认对话模型（通讯录 → 智能体详情 →「默认模型」）。
   // 群聊 / 单聊 / 讨论组三条路径共用：轮次没显式带 model 时用它兜底。
   const agentDefaultModel = new FileAgentDefaultModelStore(
@@ -418,7 +438,7 @@ export async function startRunLoop(opts: StartRunLoopOpts): Promise<void> {
   const catalogLoader = createModelCatalogLoader({
     agentName: opts.agentName,
     // deveco 等项目级配置在 <cwd>/.deveco 下，必须与 agent 实际执行目录一致。
-    cwd: opts.cwd,
+    cwd: effectiveCwd,
     // ACP 目录发现要直接 spawn 二进制（JSON-RPC 双向），runCommand 的一次性
     // stdout 语义不够用，所以把路径单独交给 loader。
     execPath: opts.agentExecPath,
@@ -428,7 +448,7 @@ export async function startRunLoop(opts: StartRunLoopOpts): Promise<void> {
         argv,
         timeoutMs,
         maxOutputBytes,
-        cwd: opts.cwd,
+        cwd: effectiveCwd,
         // dsh 的 --list-models 打完帧不退出（2026-11 实测）：命中判据就收工，
         // 不能等 EOF，否则只能等到超时、拿到一个空目录。
         ...(stopWhen ? { stopWhen } : {}),
@@ -438,6 +458,20 @@ export async function startRunLoop(opts: StartRunLoopOpts): Promise<void> {
     // 面板上的"当前默认"必须显示主人设的那个值（而不是 agent CLI 自己配置里的），
     // 否则用户改完再打开面板又看到旧值，等于告诉他"没生效"。
     readAgentDefaultModel: () => agentDefaultModel.get(),
+    // superwagie（犇马）没有 CLI/本地配置，目录只能从它本机 HTTP API 拿。
+    // 连接配置（含 settings.json.desktopLocalClientToken 兜底）统一由
+    // superwagie-client 读，与回合执行共用同一套鉴权。
+    ...(opts.agentName === "superwagie"
+      ? {
+          discoverHttp: async () => {
+            const catalog = await fetchSuperWagieCatalog(readSuperWagieConnection());
+            return {
+              providers: catalog.providers,
+              defaultModel: catalog.defaultModel,
+            };
+          },
+        }
+      : {}),
     logger: (message) => console.error(message),
   });
   catalogLoader.warm();
@@ -456,7 +490,7 @@ export async function startRunLoop(opts: StartRunLoopOpts): Promise<void> {
         argv,
         timeoutMs,
         maxOutputBytes,
-        cwd: opts.cwd,
+        cwd: effectiveCwd,
       }),
     ensureRuntime: opts.ensureRuntime,
     logger: (message) => console.error(message),
@@ -523,9 +557,9 @@ export async function startRunLoop(opts: StartRunLoopOpts): Promise<void> {
     ...(opts.creds.nodeId ? { permissionNodeId: opts.creds.nodeId } : {}),
     // html_revise 的上一版 HTML 落盘目录：放 agent 的工作目录里，读它不需要
     // 越出工作区（见 im.ts writeReviseSource）。
-    reviseSourceDir: opts.cwd,
+    reviseSourceDir: effectiveCwd,
     // agent 的工作目录：产物采集（artifacts.ts）在这里找本轮新写出的文件。
-    artifactDir: opts.cwd,
+    artifactDir: effectiveCwd,
     // 把产出文件送上服务端。设备凭据是这里的门槛：standalone `run` 模式
     // （没走配对/注册换出的 credentialId+deviceSecret）拿不到它，只能放弃
     // 上传 —— 回复本身照发，只是少一个文件气泡。这种情况只提示一次，免得
@@ -580,8 +614,30 @@ export async function startRunLoop(opts: StartRunLoopOpts): Promise<void> {
   // 启动参数新。排在后面的话，「用 install-service --model 装的设备」在面板上改
   // 模型依旧毫无反应 —— 正是这次要修的那个「设了没用」。`--model` 降为最后一档
   // 兜底（仍在 agent CLI 自身配置之前）。
-  const modelForTurn = (model: string | undefined): string | undefined =>
+  const modelForTurnBase = (model: string | undefined): string | undefined =>
     resolveTurnModel(model, agentDefaultModel.get(), opts.model);
+
+  // opencode 路由修复：真实模型 id 可能带展示后缀（`wb-proxy/glm-5.3-flash ·
+  // WorkBuddy-cn`），wire 上的裸路由注入会报 provider.no-route。见
+  // opencode-model-route.ts 的模块注释。修复失败/找不到映射一律透传。
+  const openCodeRouteRepairer = opts.agentName === "opencode"
+    ? createOpenCodeRouteRepairer({
+      listModels: () =>
+        runAgentCommand({
+          execPath: opts.agentExecPath,
+          argv: ["models"],
+          // 对话轮不能等 30s：10s 内列不出来就透传裸路由（与旧行为一致）。
+          timeoutMs: 10_000,
+          cwd: effectiveCwd,
+        }),
+      logger: (message) => console.error(message),
+    })
+    : null;
+  openCodeRouteRepairer?.warm();
+  const modelForTurn = async (model: string | undefined): Promise<string | undefined> => {
+    const resolved = modelForTurnBase(model);
+    return openCodeRouteRepairer ? openCodeRouteRepairer.repair(resolved) : resolved;
+  };
 
   // 会话续接：同一个「会话形态 + 会话 id」的下一轮接在该 agent 上一轮的会话上
   // （见 agent-sessions.ts）。键由 dispatcher 算好（turnSessionKey），这里只做
@@ -611,16 +667,16 @@ export async function startRunLoop(opts: StartRunLoopOpts): Promise<void> {
   };
   const turns: TurnRunner = {
     runTurn: (prompt, model, sessionKey, turnOpts) =>
-      withSessionResume(sessionKey, (resumeSessionId) => runAgentTurn({
+      withSessionResume(sessionKey, async (resumeSessionId) => runAgentTurn({
         execPath: opts.agentExecPath,
         agentName: opts.agentName,
         ...(opts.agentIdentity ? { agentIdentity: opts.agentIdentity } : {}),
         prompt,
-        model: modelForTurn(model),
+        model: await modelForTurn(model),
         // 墙钟超时只在调用方显式给时才设（角色推荐这类短回合）；常规对话轮
         // 不传 = 无总时长上限，卡死由停滞守卫收尾。
         timeoutMs: turnOpts?.timeoutMs ?? opts.turnTimeoutMs,
-        cwd: opts.cwd,
+        cwd: effectiveCwd,
         sessionKey,
         ...(resumeSessionId ? { resumeSessionId } : {}),
         ...(sessionKey ? { onSessionId: (id: string) => agentSessions.set(sessionKey, id) } : {}),
@@ -640,14 +696,14 @@ export async function startRunLoop(opts: StartRunLoopOpts): Promise<void> {
     // deltas into chat_stream snapshot frames. signal lets chat_stop kill
     // the agent process instead of just muting the frames.
     runTurnStreamed: (prompt, model, onDelta, signal, sessionKey, turnOpts) =>
-      withSessionResume(sessionKey, (resumeSessionId) => runAgentTurn({
+      withSessionResume(sessionKey, async (resumeSessionId) => runAgentTurn({
         execPath: opts.agentExecPath,
         agentName: opts.agentName,
         ...(opts.agentIdentity ? { agentIdentity: opts.agentIdentity } : {}),
         prompt,
-        model: modelForTurn(model),
+        model: await modelForTurn(model),
         timeoutMs: opts.turnTimeoutMs,
-        cwd: opts.cwd,
+        cwd: effectiveCwd,
         onChunk: onDelta,
         // 思考流增量直接并入 onDelta 第二参：runStreamedTurn 维护
         // reasoningSnapshot 并与正文同帧发出。

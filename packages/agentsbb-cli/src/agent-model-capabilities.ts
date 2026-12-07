@@ -29,8 +29,8 @@
 // agents.ts 的注入分支）。新加 agent 时必须先在这里登记，再动 AGENT_MODEL_LIST /
 // buildModelArgs / model-static-catalogs.ts。
 
-export type CatalogSource = "cli" | "acp" | "control" | "config" | "static" | "none";
-export type ModelInjection = "argv" | "acp" | "stdin-frame" | "env" | "none";
+export type CatalogSource = "cli" | "acp" | "control" | "config" | "static" | "http" | "none";
+export type ModelInjection = "argv" | "acp" | "stdin-frame" | "env" | "http-body" | "none";
 
 export interface AgentModelCapability {
   /** 目录来源（可多路并集时写主要来源；并集细节见 model-catalog.ts）。 */
@@ -176,6 +176,15 @@ export const AGENT_MODEL_CAPABILITIES: Readonly<Record<string, AgentModelCapabil
   // （models.go:2988；需 OAuth 登录，失败回落手动填写）。注入：回合走 ACP，
   // set_config_option 抬权限 + session/set_model（dim.go:520-544）。
   dim: { catalogSource: "acp", modelInjection: "acp" },
+
+  // superwagie（犇马）：本机 GUI 应用，没有可 spawn 的 CLI，目录与回合都走
+  // 它的本地 HTTP 服务（opencode v2 API）。
+  //   catalogSource "http" —— model-catalog.ts 调 POST /api/openchamber/control
+  //     {action:"models.search"} 拿当前账号的活目录（favorites/recents 优先）。
+  //   modelInjection "http-body" —— 选中模型以 {providerID,id} 写进
+  //     POST /api/session 的 body（见 superwagie-turn.ts），等价于犇马 UI 的
+  //     createSession({model})，只影响本次会话，不改 settings.json.defaultModel。
+  superwagie: { catalogSource: "http", modelInjection: "http-body" },
 };
 
 // 未知 agent 名一律按「无目录、无注入」保守处理：宁缺毋滥，绝不猜参数。

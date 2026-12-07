@@ -939,6 +939,12 @@ export interface ModelCatalogLoaderOpts {
   discoverClaude?: (opts: { execPath: string; logger?: (message: string) => void })
   => Promise<DiscussionModelCatalog | null>;
   /**
+   * 跑一次 HTTP 探测拿活目录（superwagie 犇马：调本机 POST /api/openchamber/control
+   * 的 models.search）。缺省是真实 fetch；测试注入桩，避免起真服务。见
+   * superwagie-client.ts。
+   */
+  discoverHttp?: () => Promise<DiscussionModelCatalog | null>;
+  /**
    * Runs one agent subcommand. `stopWhen`（可选，第 4 参）来自 ModelListSpec：
    * 命令打完帧不肯退出时（dsh）靠它早退，实现可以忽略它。
    */
@@ -1154,7 +1160,30 @@ export function createModelCatalogLoader(opts: ModelCatalogLoaderOpts): ModelCat
         opts.logger?.(`model catalog: ${opts.agentName} live discovery failed: ${describe(err)}`);
       }
     }
-    const staticCatalog = capability.modelInjection === "none" || liveClaude
+    // superwagie（犇马）的活目录走本机 HTTP（opencode v2 的 models.search），
+    // 它顶替静态表：这台机器没有可 spawn 的 CLI，也没有本地 provider 配置，
+    // 唯一的真相就是犇马当前账号/目录能用的模型。发现失败才降级为空目录。
+    let liveHttp = false;
+    if (capability.catalogSource === "http") {
+      const discoverHttp = opts.discoverHttp;
+      if (discoverHttp) {
+        try {
+          const live = await discoverHttp();
+          if (live && live.providers.length > 0) {
+            mergeCatalogGroups(grouped, live);
+            if (!defaultModel) defaultModel = live.defaultModel;
+            liveHttp = true;
+          }
+        } catch (err) {
+          opts.logger?.(`model catalog: ${opts.agentName} http discovery failed: ${describe(err)}`);
+        }
+      } else {
+        opts.logger?.(
+          `model catalog: ${opts.agentName} catalogSource=http but no discoverHttp injected; panel will be empty`,
+        );
+      }
+    }
+    const staticCatalog = capability.modelInjection === "none" || liveClaude || liveHttp
       ? null
       : staticModelCatalogFor(opts.agentName, {
         hasProviderConfig: (config?.endpoints.length ?? 0) > 0,

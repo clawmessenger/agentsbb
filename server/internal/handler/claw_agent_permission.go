@@ -57,6 +57,14 @@ const defaultAgentBehaviorPrompt = rongcloud.DefaultAgentBehaviorPrompt
 // 退化到 CLI 不支持的 stdin 模式 —— 表现是「讨论突然没人说话」，很难查。
 const agentBehaviorPromptMaxRunes = 4000
 
+// agentWorkDirMaxRunes 是工作目录路径的长度上限。
+//
+// 这只是边界防护（防止一条超长字符串塞进库/下发到设备），不是路径合法性校验：
+// 服务端跑在 Linux 上，而用户填的多半是 Windows 路径（`D:\...`），服务端既没法
+// 也没必要判断路径是否真实存在 —— 路径在设备端才被解释，设备不存在时由 CLI
+// 报「工作目录不存在」，比服务端猜测更准。
+const agentWorkDirMaxRunes = 4096
+
 // agentPermissionDTO 是 GET / PUT 的响应形状（PUT 请求体是其子集，
 // 不含 defaultBehaviorPrompt）。
 //
@@ -71,6 +79,9 @@ type agentPermissionDTO struct {
 	AllowFs               bool   `json:"allowFs"`
 	BehaviorPrompt        string `json:"behaviorPrompt"`
 	DefaultBehaviorPrompt string `json:"defaultBehaviorPrompt"`
+	// WorkDir 是主人给这个 agent 指定的工作目录（绝对路径）。空串 = 未配置，
+	// 设备端维持既有行为（默认目录 / 平台分配的 local_directory）。
+	WorkDir string `json:"workDir"`
 }
 
 // agentPermissionView 把节点行折叠成响应体。纯函数，便于单测。
@@ -83,6 +94,7 @@ func agentPermissionView(node db.RongcloudNode) agentPermissionDTO {
 		AllowFs:               node.AllowFs,
 		BehaviorPrompt:        node.BehaviorPrompt,
 		DefaultBehaviorPrompt: defaultAgentBehaviorPrompt,
+		WorkDir:               node.WorkDir,
 	}
 }
 
@@ -195,6 +207,7 @@ func (h *Handler) ClawUpdateNodePermission(w http.ResponseWriter, r *http.Reques
 		AllowChatroom   bool   `json:"allowChatroom"`
 		AllowFs         bool   `json:"allowFs"`
 		BehaviorPrompt  string `json:"behaviorPrompt"`
+		WorkDir         string `json:"workDir"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 		clawJSON(w, 400, 400, "请求体格式错误", nil)
@@ -207,6 +220,13 @@ func (h *Handler) ClawUpdateNodePermission(w http.ResponseWriter, r *http.Reques
 		clawJSON(w, 400, 400, "行为规范不能超过 4000 个字符", nil)
 		return
 	}
+	// 工作目录只做长度边界防护，不做存在性/绝对路径校验（路径由设备端解释）。
+	// 空串/纯空白 = 未配置，落库统一存空串。
+	workDir := strings.TrimSpace(req.WorkDir)
+	if utf8.RuneCountInString(workDir) > agentWorkDirMaxRunes {
+		clawJSON(w, 400, 400, "工作目录不能超过 4096 个字符", nil)
+		return
+	}
 	updated, err := h.Queries.UpdateRongCloudNodeAgentPermission(r.Context(), db.UpdateRongCloudNodeAgentPermissionParams{
 		NodeID:          node.NodeID,
 		AllowPrivate:    req.AllowPrivate,
@@ -215,6 +235,7 @@ func (h *Handler) ClawUpdateNodePermission(w http.ResponseWriter, r *http.Reques
 		AllowChatroom:   req.AllowChatroom,
 		AllowFs:         req.AllowFs,
 		BehaviorPrompt:  prompt,
+		WorkDir:         workDir,
 	})
 	if err != nil {
 		slog.Warn("claw: agent permission update failed", "nodeId", node.NodeID, "error", err)
