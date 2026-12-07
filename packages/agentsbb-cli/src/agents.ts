@@ -2751,6 +2751,9 @@ export function runAgentTurn(opts: RunAgentTurnOpts): Promise<string> {
       ...(opts.resumeSessionId ? { resumeSessionId: opts.resumeSessionId } : {}),
       ...(opts.onSessionId ? { onSessionId: opts.onSessionId } : {}),
       ...(opts.onChunk ? { onChunk: opts.onChunk } : {}),
+      // 思考流：犇马 SSE 的 session.reasoning.delta → onReasoningChunk →
+      // run.ts onDelta("", reasoning) → im 层累积成 reasoningSnapshot 上屏。
+      ...(opts.onReasoningChunk ? { onReasoningChunk: opts.onReasoningChunk } : {}),
       ...(opts.signal ? { signal: opts.signal } : {}),
     });
   }

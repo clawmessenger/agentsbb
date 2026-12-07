@@ -35,6 +35,8 @@ export interface SuperWagieTurnOpts {
   /** 用户选中的模型路由 `provider/<encoded-model>`；只影响本次会话。 */
   model?: string;
   onChunk?: (chunk: string) => void;
+  /** 思考流增量（可选）：犇马 SSE 的 session.reasoning.delta，累积后随流帧上屏。 */
+  onReasoningChunk?: (chunk: string) => void;
   signal?: AbortSignal;
   /**
    * 框架 agent-sessions 表里该会话键上一轮用过的犇马 session id（run.ts 的
@@ -225,6 +227,7 @@ async function collectStream(
   resp: Response,
   sessionID: string,
   onChunk: ((chunk: string) => void) | undefined,
+  onReasoningChunk: ((chunk: string) => void) | undefined,
   signal: AbortSignal | undefined,
 ): Promise<string> {
   let fullText = "";
@@ -232,6 +235,8 @@ async function collectStream(
   if (!reader) throw new Error("superwagie /api/event: no response body");
   const decoder = new TextDecoder();
   let buffer = "";
+  // 思考流 delta 的累计长度：用于 ended 带权威全文时补齐未发过的尾部。
+  let reasoningSent = 0;
 
   const processLine = (line: string): "idle" | undefined => {
     if (!line.startsWith("data:")) return;
@@ -252,6 +257,22 @@ async function collectStream(
     const text = str(src.text);
     const errMsg = str(src.error) || str(ev.error?.data?.message) || str(ev.error?.message);
     switch (ev.type) {
+      case "session.reasoning.delta":
+        // 犇马 2.7.x 的思考流：增量回传，im 层累积成 reasoningSnapshot 上屏。
+        // 没有订阅方时静默丢弃（与框架其他 agent 一致）。
+        if (delta) {
+          onReasoningChunk?.(delta);
+          reasoningSent += delta.length;
+        }
+        break;
+      case "session.reasoning.ended":
+        // 权威全文兜底：delta 若丢了一部分，用 ended 的 text 补齐剩余增量。
+        // 只回调「尚未发过的前缀差值」，避免面板重复渲染。
+        if (text && onReasoningChunk && text.length > reasoningSent) {
+          onReasoningChunk(text.slice(reasoningSent));
+          reasoningSent = text.length;
+        }
+        break;
       case "session.text.delta":
         if (delta) {
           fullText += delta;
@@ -378,7 +399,7 @@ export async function runSuperWagieTurn(opts: SuperWagieTurnOpts): Promise<strin
     throw new Error(`superwagie prompt -> HTTP ${promptResp.status}: ${detail}`);
   }
 
-  const text = (await collectStream(eventResp, sessionID, opts.onChunk, opts.signal)).trim();
+  const text = (await collectStream(eventResp, sessionID, opts.onChunk, opts.onReasoningChunk, opts.signal)).trim();
   if (!text) throw new Error("superwagie returned no text");
   return text;
 }

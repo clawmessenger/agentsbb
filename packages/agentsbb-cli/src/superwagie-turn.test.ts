@@ -18,6 +18,8 @@ function startFakeSuperWagie(opts: {
   prompt404?: boolean;
   /** data=犇马 2.7.165 的事件结构（字段在 data 下 + execution.succeeded 结束）。 */
   eventShape?: "properties" | "data";
+  /** 发一段思考流（reasoning.delta + reasoning.ended）。 */
+  withReasoning?: boolean;
 }): Promise<{ server: Server; port: number; log: RequestLog[] }> {
   const log: RequestLog[] = [];
   const sessionIds = opts.sessionIds || ["sess-1"];
@@ -49,9 +51,16 @@ function startFakeSuperWagie(opts: {
         if (opts.extraSessionEvent) {
           res.write(`data: ${JSON.stringify({ type: "session.text.delta", ...field({ sessionID: "other", delta: "LEAK" }) })}\n\n`);
         }
+        if (opts.withReasoning) {
+          res.write(`data: ${JSON.stringify({ type: "session.reasoning.delta", ...field({ sessionID: currentSid, delta: "让我想想" }) })}\n\n`);
+          res.write(`data: ${JSON.stringify({ type: "session.reasoning.delta", ...field({ sessionID: currentSid, delta: "怎么回" }) })}\n\n`);
+        }
         res.write(`data: ${JSON.stringify({ type: "session.text.delta", ...field({ sessionID: currentSid, delta: "你好" }) })}\n\n`);
         res.write(`data: ${JSON.stringify({ type: "session.text.delta", ...field({ sessionID: currentSid, delta: "世界" }) })}\n\n`);
         setTimeout(() => {
+          if (opts.withReasoning) {
+            res.write(`data: ${JSON.stringify({ type: "session.reasoning.ended", ...field({ sessionID: currentSid, text: "让我想想怎么回" }) })}\n\n`);
+          }
           res.write(`data: ${JSON.stringify({ type: "session.text.ended", ...field({ sessionID: currentSid, text: "你好世界" }) })}\n\n`);
           // 犇马 2.7.165 用 execution.succeeded 替代旧版 session.idle 作为回合结束信号。
           if (isData) res.write(`data: ${JSON.stringify({ type: "session.execution.succeeded", data: { sessionID: currentSid } })}\n\n`);
@@ -165,6 +174,21 @@ describe("runSuperWagieTurn", () => {
     const text = await runSuperWagieTurn({ prompt: "hi", onChunk: (c) => chunks.push(c) });
     expect(text).toBe("你好世界");
     expect(chunks.join("")).toBe("你好世界");
+  });
+
+  it("streams reasoning deltas to onReasoningChunk", async () => {
+    // 回归：犇马 GUI 显示「思考」块，但虾说此前只拿到正文 —— collectStream
+    // 没处理 session.reasoning.delta，onReasoningChunk 也没在 superwagie 分支透传。
+    const fake = await startFakeSuperWagie({ eventShape: "data", withReasoning: true });
+    server = fake.server;
+    process.env.SUPERWAGIE_PORT = String(fake.port);
+    const reasoning: string[] = [];
+    const text = await runSuperWagieTurn({
+      prompt: "hi",
+      onReasoningChunk: (c) => reasoning.push(c),
+    });
+    expect(text).toBe("你好世界");
+    expect(reasoning.join("")).toBe("让我想想怎么回");
   });
 
   it("honors an aborted signal", async () => {
