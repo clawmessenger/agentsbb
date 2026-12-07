@@ -16,6 +16,8 @@ function startFakeSuperWagie(opts: {
   sessionIds?: string[];
   /** 让 prompt 返回 404 session not found，验证自愈信号。 */
   prompt404?: boolean;
+  /** data=犇马 2.7.165 的事件结构（字段在 data 下 + execution.succeeded 结束）。 */
+  eventShape?: "properties" | "data";
 }): Promise<{ server: Server; port: number; log: RequestLog[] }> {
   const log: RequestLog[] = [];
   const sessionIds = opts.sessionIds || ["sess-1"];
@@ -41,15 +43,19 @@ function startFakeSuperWagie(opts: {
       }
       if (req.url && req.url.startsWith("/api/event")) {
         res.writeHead(200, { "Content-Type": "text/event-stream" });
+        const isData = opts.eventShape === "data";
+        const field = (obj: Record<string, unknown>) => isData ? { data: obj } : { properties: obj };
         // 先发一条别的 session 的事件，验证被过滤掉。
         if (opts.extraSessionEvent) {
-          res.write(`data: ${JSON.stringify({ type: "session.text.delta", properties: { sessionID: "other", delta: "LEAK" } })}\n\n`);
+          res.write(`data: ${JSON.stringify({ type: "session.text.delta", ...field({ sessionID: "other", delta: "LEAK" }) })}\n\n`);
         }
-        res.write(`data: ${JSON.stringify({ type: "session.text.delta", properties: { sessionID: currentSid, delta: "你好" } })}\n\n`);
-        res.write(`data: ${JSON.stringify({ type: "session.text.delta", properties: { sessionID: currentSid, delta: "世界" } })}\n\n`);
+        res.write(`data: ${JSON.stringify({ type: "session.text.delta", ...field({ sessionID: currentSid, delta: "你好" }) })}\n\n`);
+        res.write(`data: ${JSON.stringify({ type: "session.text.delta", ...field({ sessionID: currentSid, delta: "世界" }) })}\n\n`);
         setTimeout(() => {
-          res.write(`data: ${JSON.stringify({ type: "session.text.ended", properties: { sessionID: currentSid, text: "你好世界" } })}\n\n`);
-          res.write(`data: ${JSON.stringify({ type: "session.idle", properties: { sessionID: currentSid } })}\n\n`);
+          res.write(`data: ${JSON.stringify({ type: "session.text.ended", ...field({ sessionID: currentSid, text: "你好世界" }) })}\n\n`);
+          // 犇马 2.7.165 用 execution.succeeded 替代旧版 session.idle 作为回合结束信号。
+          if (isData) res.write(`data: ${JSON.stringify({ type: "session.execution.succeeded", data: { sessionID: currentSid } })}\n\n`);
+          else res.write(`data: ${JSON.stringify({ type: "session.idle", properties: { sessionID: currentSid } })}\n\n`);
           res.end();
         }, 50);
         return;
@@ -147,6 +153,18 @@ describe("runSuperWagieTurn", () => {
     const text = await runSuperWagieTurn({ prompt: "hi", onChunk: (c) => chunks.push(c) });
     expect(text).toBe("你好世界");
     expect(chunks.join("")).not.toContain("LEAK");
+  });
+
+  it("parses Benma 2.7.165 data-shaped events and execution.succeeded end signal", async () => {
+    // 回归：犇马 2.7.165 把事件字段从 properties 改到 data，且不再发 session.idle，
+    // 改发 session.execution.succeeded。旧解析器读不到 delta，会一直等 idle 到超时。
+    const fake = await startFakeSuperWagie({ eventShape: "data" });
+    server = fake.server;
+    process.env.SUPERWAGIE_PORT = String(fake.port);
+    const chunks: string[] = [];
+    const text = await runSuperWagieTurn({ prompt: "hi", onChunk: (c) => chunks.push(c) });
+    expect(text).toBe("你好世界");
+    expect(chunks.join("")).toBe("你好世界");
   });
 
   it("honors an aborted signal", async () => {

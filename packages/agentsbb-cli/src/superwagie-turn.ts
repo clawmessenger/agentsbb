@@ -196,18 +196,30 @@ function writeSessionModelBindings(table: SessionModelTable): void {
 
 interface StreamEvent {
   type?: string;
+  // 犇马 2.7.165（opencode v2）把事件字段放在 `data` 下；旧版/Go 侧契约是
+  // `properties`。两种都要认，否则新版事件里 sessionID/delta 全读不到 ——
+  // 表现就是「犇马秒回，虾说一直转圈到 stall guard」。
+  data?: Record<string, unknown>;
   properties?: {
     sessionID?: string;
     delta?: string;
     text?: string;
     error?: string;
   };
+  // 新版 error 对象：{name, data:{message}}
+  error?: { name?: string; data?: { message?: string }; message?: string };
 }
 
 /**
  * SSE 是长连接，绝不能套固定墙钟超时（长回合会被截断）；生命周期由 signal
- * 与 `session.idle` 共同界定。用 fetch + ReadableStream 逐块解码，按行解析
+ * 与「回合结束事件」共同界定。用 fetch + ReadableStream 逐块解码，按行解析
  * `data:` 帧。
+ *
+ * 回合结束信号（按优先级）：
+ *   · 旧版 opencode/Go 契约：`session.idle` / `session.error`；
+ *   · 犇马 2.7.165：`session.execution.succeeded` / `session.execution.failed`
+ *     / `session.error`，另有权威全文 `session.text.ended`。
+ * 流被服务端关闭（done）也视为结束，用已收全文兜底。
  */
 async function collectStream(
   resp: Response,
@@ -231,23 +243,30 @@ async function collectStream(
     } catch {
       return;
     }
-    const props = ev.properties ?? {};
-    const eventSession = (props.sessionID || "").trim();
+    // 新结构 data 优先，旧结构 properties 兜底。
+    const src = (ev.data && typeof ev.data === "object" ? ev.data : ev.properties ?? {}) as Record<string, unknown>;
+    const str = (v: unknown): string => (typeof v === "string" ? v : "");
+    const eventSession = str(src.sessionID).trim();
     if (eventSession && eventSession !== sessionID) return;
+    const delta = str(src.delta);
+    const text = str(src.text);
+    const errMsg = str(src.error) || str(ev.error?.data?.message) || str(ev.error?.message);
     switch (ev.type) {
       case "session.text.delta":
-        if (props.delta) {
-          fullText += props.delta;
-          onChunk?.(props.delta);
+        if (delta) {
+          fullText += delta;
+          onChunk?.(delta);
         }
         break;
       case "session.text.ended":
         // 全文权威，防 delta 丢失；但不再 onChunk，避免重复渲染。
-        if (props.text) fullText = props.text;
+        if (text) fullText = text;
         break;
       case "session.error":
-        throw new Error(`superwagie session error: ${props.error || ""}`);
+      case "session.execution.failed":
+        throw new Error(`superwagie session error: ${errMsg || "execution failed"}`);
       case "session.idle":
+      case "session.execution.succeeded":
         return "idle";
     }
   };
