@@ -17,9 +17,10 @@
  *   exe   / SUPERWAGIE_EXE  犇马可执行文件，服务未起时尝试拉起
  */
 
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { stateHome } from "./paths.js";
 import {
   readSuperWagieConnection,
   superWagieBaseURL,
@@ -35,6 +36,16 @@ export interface SuperWagieTurnOpts {
   model?: string;
   onChunk?: (chunk: string) => void;
   signal?: AbortSignal;
+  /**
+   * 框架 agent-sessions 表里该会话键上一轮用过的犇马 session id（run.ts 的
+   * withSessionResume 读出并透传）。存在且模型未变时直接复用，不再新建 session
+   * —— 否则同一个虾说会话每句话都开新 session，上下文完全不连续。
+   */
+  resumeSessionId?: string;
+  /** 本轮实际使用的 session id（新建或复用），交给框架按 sessionKey 落盘。 */
+  onSessionId?: (sessionId: string) => void;
+  /** 会话隔离键（im.ts 的 turnSessionKey），用于记录 session 绑定的模型。 */
+  sessionKey?: string;
 }
 
 const READY_TIMEOUT_MS = 90_000;
@@ -129,6 +140,60 @@ interface CreateSessionResp {
   data?: { id?: string };
 }
 
+// ── 会话复用：sessionKey → { sessionId, model } ──────────────────────────────
+//
+// 框架的 agent-sessions 表只存 sessionId（string），但犇马/opencode 的 model 在
+// 创建 session 时就绑死了，prompt 阶段改不了。用户一旦换模型（面板选中或默认
+// 模型变化），复用旧 session 会让新模型静默失效 —— 与「模型切换只影响本轮会话」
+// 的既定语义冲突。所以这里额外按 sessionKey 记住「这条 session 当时用的模型」：
+//   · 模型没变 → 复用，上下文连续（修掉「每句都是新会话」）；
+//   · 模型变了 → 新建 session，新模型生效，通过 onSessionId 覆盖表的 id。
+//
+// 文件按 stateHome 隔离（supervisor 一节点一子进程共用 home，但 superwagie 只有
+// 一个节点，且 sessionKey 里已含 conversationId，不会跨会话串台）。
+interface SessionModelBinding {
+  sessionId: string;
+  model: string;
+}
+type SessionModelTable = Record<string, SessionModelBinding>;
+
+function sessionModelBindingsPath(): string {
+  return join(stateHome(), "superwagie-session-models.json");
+}
+
+function readSessionModelBindings(): SessionModelTable {
+  const table: SessionModelTable = {};
+  try {
+    const path = sessionModelBindingsPath();
+    if (!existsSync(path)) return table;
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return table;
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!value || typeof value !== "object") continue;
+      const v = value as Record<string, unknown>;
+      if (typeof v.sessionId === "string" && v.sessionId && typeof v.model === "string") {
+        table[key] = { sessionId: v.sessionId, model: v.model };
+      }
+    }
+  } catch {
+    // 半截 JSON / 权限问题：当空表处理。丢绑定最多导致新开一个 session。
+  }
+  return table;
+}
+
+function writeSessionModelBindings(table: SessionModelTable): void {
+  const path = sessionModelBindingsPath();
+  try {
+    mkdirSync(dirname(path), { recursive: true });
+    // 先写临时文件再 rename，避免进程被杀时留下半截 JSON（与 agent-sessions 一致）。
+    const tmp = `${path}.tmp`;
+    writeFileSync(tmp, JSON.stringify(table, null, 2), { mode: 0o600 });
+    renameSync(tmp, path);
+  } catch {
+    // 只读 home / 磁盘满：内存里本轮已生效，重启后回退成新会话。不打断回合。
+  }
+}
+
 interface StreamEvent {
   type?: string;
   properties?: {
@@ -218,25 +283,52 @@ export async function runSuperWagieTurn(opts: SuperWagieTurnOpts): Promise<strin
   await ensureServer(base, headers, cfg, opts.signal);
 
   const directory = (cfg.dir || opts.cwd || "").trim();
-  const createBody: Record<string, unknown> = {};
-  if (directory) createBody.location = { directory };
-  // 用户选中的模型：与犇马 UI 的 createSession({model}) 同构（opencode v2），
-  // 只作用于本次 session，不改 settings.json.defaultModel（虾说与犇马互不干扰）。
-  const modelRef = opts.model ? superWagieModelRef(opts.model) : null;
-  if (modelRef) createBody.model = modelRef;
-  const createResp = await fetch(`${base}/api/session`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", ...headers },
-    body: JSON.stringify(createBody),
-    signal: opts.signal,
-  });
-  if (!createResp.ok) {
-    throw new Error(`superwagie create session -> HTTP ${createResp.status}: ${await createResp.text()}`);
+  const modelKey = (opts.model || "").trim();
+  const bindingKey = (opts.sessionKey || "").trim();
+
+  // 复用判定：框架带来的 resumeSessionId 必须与本会话键记住的那条一致，且
+  // 模型没变。任一不满足就开新 session —— 换模型必须生效，不能复用旧上下文。
+  const bindings = bindingKey ? readSessionModelBindings() : null;
+  const prior = bindingKey && bindings ? bindings[bindingKey] : undefined;
+  const reusable = opts.resumeSessionId
+    && prior
+    && prior.sessionId === opts.resumeSessionId
+    && prior.model === modelKey
+    ? opts.resumeSessionId
+    : "";
+
+  let sessionID = reusable;
+  if (!sessionID) {
+    const createBody: Record<string, unknown> = {};
+    if (directory) createBody.location = { directory };
+    // 用户选中的模型：与犇马 UI 的 createSession({model}) 同构（opencode v2），
+    // 只作用于本次 session，不改 settings.json.defaultModel（虾说与犇马互不干扰）。
+    const modelRef = modelKey ? superWagieModelRef(modelKey) : null;
+    if (modelRef) createBody.model = modelRef;
+    const createResp = await fetch(`${base}/api/session`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...headers },
+      body: JSON.stringify(createBody),
+      signal: opts.signal,
+    });
+    if (!createResp.ok) {
+      throw new Error(`superwagie create session -> HTTP ${createResp.status}: ${await createResp.text()}`);
+    }
+    const created = (await createResp.json()) as CreateSessionResp;
+    // 兼容两种形状：opencode v2 裸响应 {id}；犇马桌面端包装层 {data:{id}}。
+    sessionID = (created.id || created.data?.id || "").trim();
+    if (!sessionID) throw new Error("superwagie create session: empty id");
+
+    // 回传给框架（run.ts 的 onSessionId → agent-sessions 表），下一轮读回续接。
+    opts.onSessionId?.(sessionID);
+    if (bindings && bindingKey) {
+      bindings[bindingKey] = { sessionId: sessionID, model: modelKey };
+      writeSessionModelBindings(bindings);
+    }
+    console.log(`[superwagie] new session ${sessionID} key=${bindingKey || "-"} model=${modelKey || "-"}`);
+  } else {
+    console.log(`[superwagie] reuse session ${sessionID} key=${bindingKey || "-"} model=${modelKey || "-"}`);
   }
-  const created = (await createResp.json()) as CreateSessionResp;
-  // 兼容两种形状：opencode v2 裸响应 {id}；犇马桌面端包装层 {data:{id}}。
-  const sessionID = (created.id || created.data?.id || "").trim();
-  if (!sessionID) throw new Error("superwagie create session: empty id");
 
   // 先连 SSE 事件流，再 POST prompt（见文件头注释）。
   const eventURL = `${base}/api/event${directory ? `?directory=${encodeURIComponent(directory)}` : ""}`;
@@ -257,7 +349,14 @@ export async function runSuperWagieTurn(opts: SuperWagieTurnOpts): Promise<strin
     signal: opts.signal,
   });
   if (!promptResp.ok) {
-    throw new Error(`superwagie prompt -> HTTP ${promptResp.status}: ${await promptResp.text()}`);
+    const detail = await promptResp.text();
+    // 续接的 session 已被犇马清掉 → 抛一个能被 isStaleSessionError 认出的错误，
+    // 让框架清掉记录、当场用新会话重跑（run.ts withSessionResume 的自愈路径）。
+    // 「session not found」命中 agent-sessions.ts 里既有的正则，无需改那边。
+    if (promptResp.status === 404) {
+      throw new Error(`superwagie session not found: ${sessionID}: HTTP 404: ${detail}`);
+    }
+    throw new Error(`superwagie prompt -> HTTP ${promptResp.status}: ${detail}`);
   }
 
   const text = (await collectStream(eventResp, sessionID, opts.onChunk, opts.signal)).trim();

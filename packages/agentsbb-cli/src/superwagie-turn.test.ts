@@ -1,4 +1,7 @@
 import { createServer, type Server } from "node:http";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runSuperWagieTurn } from "./superwagie-turn.js";
 import { encodeSuperWagieModel } from "./superwagie-client.js";
@@ -9,8 +12,15 @@ function startFakeSuperWagie(opts: {
   chunkText?: string;
   extraSessionEvent?: boolean;
   wrapSessionResponse?: boolean;
+  /** 按创建顺序返回的 session id（默认恒为 sess-1）。 */
+  sessionIds?: string[];
+  /** 让 prompt 返回 404 session not found，验证自愈信号。 */
+  prompt404?: boolean;
 }): Promise<{ server: Server; port: number; log: RequestLog[] }> {
   const log: RequestLog[] = [];
+  const sessionIds = opts.sessionIds || ["sess-1"];
+  let sessionIdx = 0;
+  let currentSid = sessionIds[0];
   const server = createServer((req, res) => {
     let body = "";
     req.on("data", (c) => { body += c; });
@@ -22,9 +32,11 @@ function startFakeSuperWagie(opts: {
         return;
       }
       if (req.url === "/api/session" && req.method === "POST") {
+        currentSid = sessionIds[Math.min(sessionIdx, sessionIds.length - 1)];
+        sessionIdx += 1;
         res.writeHead(200, { "Content-Type": "application/json" });
         // 犇马桌面端把 opencode 响应包了一层 {data:{id}}，两种形状都要认。
-        res.end(JSON.stringify(opts.wrapSessionResponse ? { data: { id: "sess-1" } } : { id: "sess-1" }));
+        res.end(JSON.stringify(opts.wrapSessionResponse ? { data: { id: currentSid } } : { id: currentSid }));
         return;
       }
       if (req.url && req.url.startsWith("/api/event")) {
@@ -33,16 +45,21 @@ function startFakeSuperWagie(opts: {
         if (opts.extraSessionEvent) {
           res.write(`data: ${JSON.stringify({ type: "session.text.delta", properties: { sessionID: "other", delta: "LEAK" } })}\n\n`);
         }
-        res.write(`data: ${JSON.stringify({ type: "session.text.delta", properties: { sessionID: "sess-1", delta: "你好" } })}\n\n`);
-        res.write(`data: ${JSON.stringify({ type: "session.text.delta", properties: { sessionID: "sess-1", delta: "世界" } })}\n\n`);
+        res.write(`data: ${JSON.stringify({ type: "session.text.delta", properties: { sessionID: currentSid, delta: "你好" } })}\n\n`);
+        res.write(`data: ${JSON.stringify({ type: "session.text.delta", properties: { sessionID: currentSid, delta: "世界" } })}\n\n`);
         setTimeout(() => {
-          res.write(`data: ${JSON.stringify({ type: "session.text.ended", properties: { sessionID: "sess-1", text: "你好世界" } })}\n\n`);
-          res.write(`data: ${JSON.stringify({ type: "session.idle", properties: { sessionID: "sess-1" } })}\n\n`);
+          res.write(`data: ${JSON.stringify({ type: "session.text.ended", properties: { sessionID: currentSid, text: "你好世界" } })}\n\n`);
+          res.write(`data: ${JSON.stringify({ type: "session.idle", properties: { sessionID: currentSid } })}\n\n`);
           res.end();
         }, 50);
         return;
       }
       if (req.url && req.url.startsWith("/api/session/") && req.method === "POST") {
+        if (opts.prompt404) {
+          res.writeHead(404, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ code: 404, message: "session not found" }));
+          return;
+        }
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end("{}");
         return;
@@ -62,13 +79,24 @@ function startFakeSuperWagie(opts: {
 
 describe("runSuperWagieTurn", () => {
   const prevPort = process.env.SUPERWAGIE_PORT;
+  const prevHome = process.env.AGENTSBB_HOME;
   let server: Server | undefined;
+  let testHome: string;
+
+  beforeEach(() => {
+    // 会话-模型绑定写到 stateHome，测试隔离到临时目录，绝不碰本机 ~/.agentsbb。
+    testHome = mkdtempSync(join(tmpdir(), "sw-session-test-"));
+    process.env.AGENTSBB_HOME = testHome;
+  });
 
   afterEach(() => {
     if (server) server.close();
     server = undefined;
     if (prevPort === undefined) delete process.env.SUPERWAGIE_PORT;
     else process.env.SUPERWAGIE_PORT = prevPort;
+    if (prevHome === undefined) delete process.env.AGENTSBB_HOME;
+    else process.env.AGENTSBB_HOME = prevHome;
+    try { rmSync(testHome, { recursive: true, force: true }); } catch { /* ignore */ }
   });
 
   it("drives the HTTP protocol and returns the full text", async () => {
@@ -128,5 +156,65 @@ describe("runSuperWagieTurn", () => {
     const controller = new AbortController();
     controller.abort();
     await expect(runSuperWagieTurn({ prompt: "hi", signal: controller.signal })).rejects.toThrow(/aborted/);
+  });
+
+  // ── 会话复用（修「每个消息都是一个新会话」）──────────────────────────────
+
+  it("reuses the same session across turns when the model is unchanged", async () => {
+    const fake = await startFakeSuperWagie({});
+    server = fake.server;
+    process.env.SUPERWAGIE_PORT = String(fake.port);
+    const key = "cm-private-user-1";
+    const seenIds: string[] = [];
+    const onSessionId = (id: string) => { seenIds.push(id); };
+
+    await runSuperWagieTurn({ prompt: "第一句", sessionKey: key, onSessionId });
+    const resume = seenIds[0];
+    expect(resume).toBe("sess-1");
+
+    const text = await runSuperWagieTurn({
+      prompt: "第二句",
+      sessionKey: key,
+      resumeSessionId: resume,
+      onSessionId,
+    });
+    expect(text).toBe("你好世界");
+    // 第二轮不再新建 session（关键的回归断言）。
+    expect(fake.log.filter((l) => l.url === "/api/session" && l.method === "POST")).toHaveLength(1);
+    expect(seenIds).toEqual(["sess-1"]);
+    // 第二轮 prompt 打在同一个 session id 上。
+    const prompts = fake.log.filter((l) => l.url.includes("/prompt"));
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]!.url).toContain(encodeURIComponent(resume));
+  });
+
+  it("opens a new session when the model changes", async () => {
+    const fake = await startFakeSuperWagie({ sessionIds: ["sess-1", "sess-2"] });
+    server = fake.server;
+    process.env.SUPERWAGIE_PORT = String(fake.port);
+    const key = "cm-private-user-2";
+    const seenIds: string[] = [];
+    const shared = { sessionKey: key, onSessionId: (id: string) => { seenIds.push(id); } };
+
+    await runSuperWagieTurn({ prompt: "第一句", model: "wb-proxy/model-a", ...shared });
+    await runSuperWagieTurn({
+      prompt: "第二句",
+      model: "wb-proxy/model-b",
+      resumeSessionId: seenIds[0],
+      ...shared,
+    });
+    expect(fake.log.filter((l) => l.url === "/api/session" && l.method === "POST")).toHaveLength(2);
+    expect(seenIds).toEqual(["sess-1", "sess-2"]);
+  });
+
+  it("surfaces a stale session as not-found so the framework can self-heal", async () => {
+    const fake = await startFakeSuperWagie({ prompt404: true });
+    server = fake.server;
+    process.env.SUPERWAGIE_PORT = String(fake.port);
+    await expect(runSuperWagieTurn({
+      prompt: "hi",
+      sessionKey: "cm-private-user-3",
+      resumeSessionId: "sess-dead",
+    })).rejects.toThrow(/session not found/);
   });
 });

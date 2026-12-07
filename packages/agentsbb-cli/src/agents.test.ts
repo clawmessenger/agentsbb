@@ -676,6 +676,11 @@ describe("splitModelRoute / buildModelArgs", () => {
           acpTurnSpecFor(agentName),
           `${agentName} claims acp injection but has no ACP turn spec`,
         ).not.toBeNull();
+      } else if (capability.modelInjection === "http-body") {
+        // superwagie（犇马）没有可 spawn 的 CLI：模型写进 POST /api/session 的
+        // body（见 superwagie-turn.ts），argv 路径根本用不上。协议侧断言在
+        // superwagie-turn.test.ts（"injects the selected model into POST /api/session"）。
+        expect(argv, `${agentName} must not pass a model on argv`).toEqual([]);
       } else if (capability.modelInjection === "env") {
         // codebuddy：只留 --port 0，模型走 CODEBUDDY_MODEL
         expect(argv.join(" "), `${agentName} must not pass the route on argv`)

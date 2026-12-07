@@ -2742,8 +2742,14 @@ export function runAgentTurn(opts: RunAgentTurnOpts): Promise<string> {
       prompt: opts.prompt,
       ...(opts.cwd ? { cwd: opts.cwd } : {}),
       // 用户在详情面板选的默认模型（或本轮显式 model）透传给 HTTP turn runner，
-      // 由它写进 POST /api/session 的 model 字段，只作用于本次会话。
+      // 由它写进 POST /api/session 的 model 字段。模型一变就开新 session，
+      // 模型没变则复用上一轮 session（见 superwagie-turn.ts 的会话复用判定）。
       ...(opts.model ? { model: opts.model } : {}),
+      // 会话续接：框架已按 sessionKey 从 agent-sessions 表读出上一轮 id，
+      // 这里透传进去；runner 用 onSessionId 把本轮 id 回写，下一轮就能接上。
+      ...(opts.sessionKey ? { sessionKey: opts.sessionKey } : {}),
+      ...(opts.resumeSessionId ? { resumeSessionId: opts.resumeSessionId } : {}),
+      ...(opts.onSessionId ? { onSessionId: opts.onSessionId } : {}),
       ...(opts.onChunk ? { onChunk: opts.onChunk } : {}),
       ...(opts.signal ? { signal: opts.signal } : {}),
     });
