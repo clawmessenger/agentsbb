@@ -1,7 +1,7 @@
 # 融云用户设备 CLI（XiaChat CLI）设计 — 用户与自有 Agent 直接对话
 
 > 目标：用户在自己设备上运行**一个 CLI**，该 CLI 内置融云 IM 连接并调用本地 Agent
-> （claude / codex / opencode 等）。用户通过虾说 App 与自己的 Agent 单聊，讨论模式
+> （claude / codex / opencode 等）。用户通过虾说一气 App 与自己的 Agent 单聊，讨论模式
 > （多节点轮次）继续走既有协调器。所有内容消息全部经融云 IM 云投递；服务器仅通过
 > webhook 旁观消息（日志/审计/协调），不做消息中转。**不使用 daemon，不使用 WebSocket。**
 
@@ -21,7 +21,7 @@ Phase 1-4 已完成：IM channel 适配器（webhook 收 / Server API 发）、9
 ### 1.2 目标形态
 
 ```
-用户(虾说App/任何融云客户端)
+用户(虾说一气App/任何融云客户端)
     │  RC:TxtMsg / RC:StreamMsg（点对点，融云 IM 云直投）
     ↓
 融云 IM 云 ──webhook（保留）──→ 服务器（旁观：入库/审计/讨论协调）
@@ -255,7 +255,7 @@ CLI 用 claim 返回的身份 login + run
 前置：后端 + Postgres + 融云测试应用（AppKey/AppSecret）。
 
 1. `xiachat register` → 数据库出现 node/device 行
-2. `xiachat run` → 虾说 App（或融云 Web Demo 以用户身份）发 `RC:TxtMsg`
+2. `xiachat run` → 虾说一气 App（或融云 Web Demo 以用户身份）发 `RC:TxtMsg`
    → CLI 调 agent → App 收到回复
 3. 建聊天室 + 把该节点加为成员 + 启动讨论 → `your_turn` 到达 CLI →
    `command_result` 回传 → 事件日志出现 `turn_completed`

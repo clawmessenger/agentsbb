@@ -13,7 +13,7 @@ import "testing"
 func ownerProfile() GroupProfile {
 	return GroupProfile{
 		GroupID:     "group-1",
-		GroupName:   "虾说测试群",
+		GroupName:   "虾说一气测试群",
 		OwnerID:     "user-owner",
 		PortraitURI: "https://cdn.example.com/g1.png",
 		Description: "只用来跑单测的群",
@@ -34,8 +34,8 @@ func TestGroupProfileViewMarksOwnerFromOwnerViewpoint(t *testing.T) {
 	want := map[string]interface{}{
 		"id":                "group-1",
 		"groupId":           "group-1",
-		"groupName":         "虾说测试群",
-		"name":              "虾说测试群",
+		"groupName":         "虾说一气测试群",
+		"name":              "虾说一气测试群",
 		"ownerId":           "user-owner",
 		"memberCount":       7,
 		"portraitUri":       "https://cdn.example.com/g1.png",

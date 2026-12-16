@@ -290,7 +290,7 @@ func TestClawIdentifierTakenIncludesUsername(t *testing.T) {
 }
 
 // TestClawLoginAcceptsAnyBoundIdentifier 钉住「登录框只给一个输入框」这件事：
-// 虾说号 / 手机号 / 邮箱都必须能登录，且优先级是 username 最高（老用户不受影响）。
+// 虾说一气号 / 手机号 / 邮箱都必须能登录，且优先级是 username 最高（老用户不受影响）。
 //
 // 桩 DB 只关心 SQL 里有没有那四列 —— 真正的优先级由 ORDER BY 保证，那条语句
 // 在集成环境里跑（这里断言的是「查询确实把这四列都放进 WHERE 了」，防止有人

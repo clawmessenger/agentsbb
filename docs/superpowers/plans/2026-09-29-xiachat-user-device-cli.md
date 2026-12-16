@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** 让用户在自己设备上运行一个 CLI（xiachat），内置融云 IM 连接并调用本地 Agent（claude/codex/opencode 等），实现用户经虾说 App 与自有 Agent 单聊 + 参与多节点讨论；消息全走融云，服务器仅通过 webhook 旁观。
+**Goal:** 让用户在自己设备上运行一个 CLI（xiachat），内置融云 IM 连接并调用本地 Agent（claude/codex/opencode 等），实现用户经虾说一气 App 与自有 Agent 单聊 + 参与多节点讨论；消息全走融云，服务器仅通过 webhook 旁观。
 
 **Architecture:** 服务端两处最小改动（注册写 workspace 归属、新增 pairing claim 公开端点），其余全是复用。CLI 为 pnpm workspace 新包 `packages/agentsbb-cli/`（TypeScript + Node ≥20 + `@rongcloud/imlib-next`），命令含 register / pair / login / agents / run / status。CLI 与服务器之间只有 HTTP（注册/配对/刷 token/取 appKey），运行期零服务器依赖。
 

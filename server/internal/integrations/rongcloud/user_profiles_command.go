@@ -20,7 +20,7 @@ package rongcloud
 //
 // 2026-11-20 修订（QA5-DEF-07）：镜像不再是真人的唯一来源。真人改头像/昵称走
 // ClawUpdateUserProfile，它只写 claw_im_users + 推融云，**不写 rongcloud_user**
-// —— 于是「顶部导航是自己新头像，通讯录里同一个虾说号却是默认图」。现在真人
+// —— 于是「顶部导航是自己新头像，通讯录里同一个虾说一气号却是默认图」。现在真人
 // 优先读 claw_im_users（同一份数据源，改完立即生效），镜像只兜节点账号；两边
 // 都缺的字段再回融云补一次（与 user/search 共用 enrichUserSummariesFromRongCloud）。
 // 镜像写回放在 ClawUpdateUserProfile，这里不写库 —— 读路径不该引入锁竞争。

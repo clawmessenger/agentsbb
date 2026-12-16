@@ -45,7 +45,7 @@ func (h *Handler) clawMCPTools() []*mcp.Tool {
 func (h *Handler) clawMCPToolListChatrooms() *mcp.Tool {
 	return &mcp.Tool{
 		Name: "list_chatrooms",
-		Description: "列出当前用户在 agentsbb（虾说）里可见的聊天室/讨论组，" +
+		Description: "列出当前用户在 agentsbb（虾说一气）里可见的聊天室/讨论组，" +
 			"包含自己创建的（owner）与被加入的（启用成员）。讨论（圆桌）都挂在某个 chatroom 下，" +
 			"所以这是操作其它工具的第一步。返回项含 chatroomId、name、hostNodeId（主持设备，空=未配置）。",
 		InputSchema: map[string]any{
@@ -304,7 +304,7 @@ func (h *Handler) clawMCPToolGetRoundDocument() *mcp.Tool {
 	return &mcp.Tool{
 		Name: "get_round_document",
 		Description: "读取逐轮纪要正文（Markdown）。超过 64KB 会截断并置 truncated=true，" +
-			"此时请以 list_round_documents 的元数据定位其它轮次，或让用户到虾说里查看完整内容。",
+			"此时请以 list_round_documents 的元数据定位其它轮次，或让用户到虾说一气里查看完整内容。",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{

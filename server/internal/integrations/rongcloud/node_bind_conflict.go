@@ -20,7 +20,7 @@ type AgentOwnerConflict struct {
 	OwnerID string `json:"ownerId"`
 	// OwnerName 是给用户看的显示名（昵称优先），拿不到时退回 OwnerAccount。
 	OwnerName string `json:"ownerName"`
-	// OwnerAccount 是登录账号（虾说号），显示名缺失时用它兜底。
+	// OwnerAccount 是登录账号（虾说一气号），显示名缺失时用它兜底。
 	OwnerAccount string `json:"ownerAccount"`
 }
 

@@ -3,7 +3,7 @@ package handler
 // 外部应用接入（犇马）的用例。
 //
 // 真实数据库部分只覆盖「建号幂等」这条不可回退的语义：同一 (appId, externalUserId)
-// 反复 init 必须是同一个虾说账号，且显示名能更新。token 发放走融云，测试环境没有
+// 反复 init 必须是同一个虾说一气账号，且显示名能更新。token 发放走融云，测试环境没有
 // 融云凭据，所以不在端点层断言 —— 那一段复用既有登录策略（clawResolveLoginToken），
 // 由登录用例覆盖。
 
@@ -119,7 +119,7 @@ func TestClawAppWebBaseURLPrefersDedicatedEnv(t *testing.T) {
 	}
 }
 
-// 建号幂等：同一个外部用户两次 init 只产生一个虾说账号，显示名以最后一次为准。
+// 建号幂等：同一个外部用户两次 init 只产生一个虾说一气账号，显示名以最后一次为准。
 func TestClawAppEnsureUserIsIdempotent(t *testing.T) {
 	if testHandler == nil || testHandler.DB == nil {
 		t.Skip("handler test fixture not initialised (database unavailable)")

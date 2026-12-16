@@ -16,7 +16,7 @@ describe("chat_stream 帧编码", () => {
   });
 
   it("activity 非空时进帧、空数组时省略", () => {
-    const steps = [{ id: "t1", kind: "search" as const, label: "联网搜索", detail: "虾说", status: "done" as const }];
+    const steps = [{ id: "t1", kind: "search" as const, label: "联网搜索", detail: "虾说一气", status: "done" as const }];
     const withActivity = JSON.parse(buildChatStreamFrame({ ...baseFrame, activity: steps }));
     expect(withActivity.activity).toEqual(steps);
     const empty = JSON.parse(buildChatStreamFrame({ ...baseFrame, activity: [] }));

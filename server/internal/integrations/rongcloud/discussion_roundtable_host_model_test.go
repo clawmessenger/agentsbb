@@ -18,7 +18,7 @@ func hostModelFixture(model string) roundtableValidated {
 		host: roundtableHostConfig{
 			nodeID:        "node-host",
 			aiUserID:      "ai-host",
-			displayName:   "虾说讨论主持人",
+			displayName:   "虾说一气讨论主持人",
 			avatar:        "https://example.test/host.png",
 			hostPrompt:    "你是中立主持人",
 			configVersion: "7",

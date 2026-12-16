@@ -1,13 +1,13 @@
-// 外部应用接入（P2）：犇马 / SuperWagie 场景的「虾说身份初始化」与「窗口登录票据」。
+// 外部应用接入（P2）：犇马 / SuperWagie 场景的「虾说一气身份初始化」与「窗口登录票据」。
 //
 // 两条路由，都是应用级凭据（AppId + AppSecret），不是用户 Bearer：
 //
 //	POST /api/claw/app/session/init        按 (appId, externalUserId) 幂等建号并返回用户 token
 //	POST /api/claw/app/web-login-ticket    为内嵌窗口签发一次性登录票据（5 分钟）
 //
-// 为什么需要它们：犇马自己的用户第一次进虾说时，虾说侧还没有任何账号，也就没有
-// token 可用。让犇马替用户注册/存密码是不可接受的（等于把虾说账号体系暴露成一个
-// 开放注册接口），所以用应用凭据换「这个外部用户对应的虾说账号」。
+// 为什么需要它们：犇马自己的用户第一次进虾说一气时，虾说一气侧还没有任何账号，也就没有
+// token 可用。让犇马替用户注册/存密码是不可接受的（等于把虾说一气账号体系暴露成一个
+// 开放注册接口），所以用应用凭据换「这个外部用户对应的虾说一气账号」。
 //
 // 账号派生是确定性的（见 clawAppUserID）：同一个 (appId, externalUserId) 永远得到
 // 同一个 user_id，并发 init 时靠 claw_im_users 主键冲突天然收敛成一个账号，不依赖
@@ -100,7 +100,7 @@ var (
 	errClawAppDisabled     = errors.New("app disabled")
 )
 
-// clawAppUserID 从 (appId, externalUserId) 确定性派生虾说 user_id。
+// clawAppUserID 从 (appId, externalUserId) 确定性派生虾说一气 user_id。
 //
 // 形状 app_<appId>_<16 位 hash>：appId 段是给人看的（排查时一眼知道哪个应用），
 // hash 段保证「外部 id 里有分隔符/超长/大小写不同」都不会撞或截断。总长 ≤ 37，
@@ -200,7 +200,7 @@ func (h *Handler) ClawAppWebLoginTicket(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// 票据必须绑到一个已存在的虾说账号：没有 init 就没有账号，先建号再签发。
+	// 票据必须绑到一个已存在的虾说一气账号：没有 init 就没有账号，先建号再签发。
 	user, err := h.clawAppEnsureUser(ctx, client.AppID, externalUserID, "", "")
 	if err != nil {
 		slog.Error("claw: app login ticket ensure user", "appId", client.AppID, "error", err)

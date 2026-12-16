@@ -60,7 +60,7 @@ func (h *Handler) ClawGroupMirror() *rongcloud.GroupMirror {
 }
 
 // clawResolveGroupMemberIDs 把建群 memberIds 里可能混入的非融云身份标识
-// （username / 虾说号 / 手机号 / 邮箱）反查成融云 userId，返回
+// （username / 虾说一气号 / 手机号 / 邮箱）反查成融云 userId，返回
 // identifier -> rongcloudUserID 的映射。
 //
 // D-002：客户端把 ownerId（平台 user.userId 或 username/phone）塞进

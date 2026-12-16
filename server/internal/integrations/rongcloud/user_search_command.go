@@ -22,7 +22,7 @@ package rongcloud
 //  3. 不做 N+1 式的头像回填融云：旧实现**逐行**调 /user/info.json 并写库
 //     （command_handler.py:1968-1980），20 条结果就是 20 次外部调用，会把命令
 //     通道拖到客户端 15s 超时附近。移植时整段砍掉了。
-//     2026-10-29 修订：搜索改成按虾说号精确匹配后，一次最多命中 1 个真人 + 1 个
+//     2026-10-29 修订：搜索改成按虾说一气号精确匹配后，一次最多命中 1 个真人 + 1 个
 //     节点，调用次数降到 ≤2，原来那条「N+1」的理由已经不成立，于是**只针对缺名字
 //     或缺头像的行**补一次（enrichUserSummariesFromRongCloud，带 2s 预算）。
 //     仍然不写库 —— 理由见该函数注释；
@@ -36,9 +36,9 @@ package rongcloud
 //     （可能是空串）。与 claw_compat.go:360-363「昵称不用账号名兜底」的最新口径一致，
 //     前端自己兜底（AddFriendDialog.tsx:643 `user.nickname || user.username`）。
 //
-// # 2026-10-28 收口：从「五列模糊」改成「虾说号精确」
+// # 2026-10-28 收口：从「五列模糊」改成「虾说一气号精确」
 //
-// 产品口径变了：加好友**只允许按虾说号找人**，不接受昵称/手机号/邮箱。此前 WHERE
+// 产品口径变了：加好友**只允许按虾说一气号找人**，不接受昵称/手机号/邮箱。此前 WHERE
 // 命中 username / nickname / email / phone / user_id 五列且是 `%kw%` 模糊匹配，
 // 于是「递增关键字 + 观察结果」就能把手机号、邮箱、真实姓名逐位枚举出来 ——
 // 客户端那层 `pickExactShuoshuoId` 只能挡住界面，直接打 IM 命令通道照样能捞人。
@@ -47,10 +47,10 @@ package rongcloud
 //   - `$1` 是**原样关键字**，精确等值；`%`/`_` 这类 LIKE 元字符天然失效，也不
 //     需要转义；
 //   - nickname / email / phone 彻底退出 WHERE（连「命中但不回传」都不再成立）；
-//   - 2026-11-20（QA5-DEF-08）`username` 也退出 WHERE。在此之前它被当成「虾说号」
+//   - 2026-11-20（QA5-DEF-08）`username` 也退出 WHERE。在此之前它被当成「虾说一气号」
 //     保留在命中条件里，而真实库里 username 就是**登录账号**（手机号/邮箱），于是
 //     「输入某个好友的手机号能搜到他」—— 好友搜索变成了手机号反查器。全平台的
-//     虾说号口径是 `claw_im_users.user_id`（web lib/user-profile.ts、小程序资料页
+//     虾说一气号口径是 `claw_im_users.user_id`（web lib/user-profile.ts、小程序资料页
 //     一致），这里必须同口径。
 //   - `claw_im_users.user_id` 是不可猜的串，不构成枚举入口；`LIMIT 20` 保留只为
 //     兜住「真人与节点账号 id 同时命中」这种理论情况。
@@ -67,12 +67,12 @@ package rongcloud
 //   - rongcloud_node（LEFT JOIN rongcloud_user 取名字/头像）：AI 节点账号。
 //
 // 为什么要加第二张表：C 端「智能体资料卡」把节点自己的融云账号（形如
-// `codex_3300776275`、`rc_node_<machine>_<agent>`）当「虾说号」展示并给了复制按钮，
+// `codex_3300776275`、`rc_node_<machine>_<agent>`）当「虾说一气号」展示并给了复制按钮，
 // 用户复制去搜索却必然落空 —— 之前只有 claw_im_users 一个数据源。产品口径是
 // **所有设备账号都可被搜到并申请添加**（是否通过由节点拥有者审批，见
 // friend/sendRequest），所以搜索必须覆盖节点账号。
 //
-// 节点的「虾说号」就是它的融云账号（= `rongcloud_node.rongcloud_user_id`），
+// 节点的「虾说一气号」就是它的融云账号（= `rongcloud_node.rongcloud_user_id`），
 // 与资料卡展示的是同一个值；两端客户端（web AddFriendDialog、uniapp
 // search-user）都已经能用 `isAiNodeId()` 认出它，并自动改走「向拥有者申请」的
 // 通道，因此这里只需要把行搜出来，不需要给回包加新字段。
@@ -141,7 +141,7 @@ func (h *systemHandler) handleUserSearch(ctx context.Context, msg NormalizedMess
 	// 命中之后回融云补一次资料（见 enrichUserSummariesFromRongCloud）。
 	// 为什么现在才敢加：旧实现在这里逐行调 /user/info.json 是 N+1（20 条结果
 	// = 20 次外部调用），会把命令通道拖到客户端 15s 超时附近，所以移植时被砍掉
-	// （见文件头「有意偏离」第 3 条）。改成按虾说号精确匹配之后，一次搜索最多
+	// （见文件头「有意偏离」第 3 条）。改成按虾说一气号精确匹配之后，一次搜索最多
 	// 命中 1 个真人 + 1 个节点，同一条链路只剩 ≤2 次调用，N+1 这个理由已经不成立。
 	if h.client != nil {
 		enrichUserSummariesFromRongCloud(ctx, h.client, h.logger, users)
@@ -169,7 +169,7 @@ type rongcloudUserInfoFetcher interface {
 // claw_im_users，节点读 rongcloud_node LEFT JOIN rongcloud_user。镜像是**投影**，
 // 节点换过名字、或者 rongcloud_user 里干脆没有这一行时，回包就只有一串
 // `rc_node_...`，前端只好显示 id（web AddFriendDialog 有默认头像兜底，但名字
-// 兜不住）。而虾说号本身就是融云 userId，拿它去问一次 /user/info.json 就能拿到
+// 兜不住）。而虾说一气号本身就是融云 userId，拿它去问一次 /user/info.json 就能拿到
 // 注册时的真名和头像 —— 这是本地表补不了的。
 //
 // 只补**空字段**，不覆盖已有值：真人的 nickname/portrait_uri 以本地为准（我们是
@@ -268,7 +268,7 @@ func searchClawIMUsers(ctx context.Context, dbtx db.DBTX, keyword string, limit 
 			   AND LEFT(user_id, 3) <> 'om_'
 			   AND (user_id = $1)
 			UNION ALL
-			-- 节点账号：虾说号 = 融云账号。两类内部节点必须排除，判据与好友列表的
+			-- 节点账号：虾说一气号 = 融云账号。两类内部节点必须排除，判据与好友列表的
 			-- isHiddenNode（node_service.go:254）同源：
 			--   1) 运维节点 —— ai_type = 'ops'；
 			--   2) 机器主节点 —— rc id 形如 rc_node_<machineKey>，没有 agent 后缀。

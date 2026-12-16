@@ -40,7 +40,7 @@ func (s *NodeService) notifyNodeRebound(ctx context.Context, nodeRCID, oldOwner,
 		newOwnerLabel = newOwner
 	}
 	text := fmt.Sprintf(
-		"【虾说】智能体 %s 已被账号 %s 绑定，你名下不再拥有该智能体。如仍需使用，请在设备列表中重新绑定。",
+		"【虾说一气】智能体 %s 已被账号 %s 绑定，你名下不再拥有该智能体。如仍需使用，请在设备列表中重新绑定。",
 		agentName, newOwnerLabel)
 	if _, err := s.client.sendPrivateMessage(ctx, nodeRCID, oldOwner, objectNameText, encodeTextContent(text)); err != nil {
 		s.log().Warn("rongcloud: notify old owner on rebind failed",

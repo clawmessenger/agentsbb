@@ -523,7 +523,7 @@ func TestUserProfilesActionIsRouted(t *testing.T) {
 
 // QA5-DEF-07：真人资料以 claw_im_users 为准，镜像只兜节点账号。
 //
-// 现场：同一个人在顶部导航是刚换的头像，通讯录里却是默认虾说图标 —— 因为
+// 现场：同一个人在顶部导航是刚换的头像，通讯录里却是默认虾说一气图标 —— 因为
 // ClawUpdateUserProfile 只写 claw_im_users + 推融云，镜像 rongcloud_user 还停在
 // 注册时的 default_user.png，而 getProfiles 只读镜像。这里钉住「真人行覆盖镜像」，
 // 防止有人把数据源又收窄回镜像一张表。

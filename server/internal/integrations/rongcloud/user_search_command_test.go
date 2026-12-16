@@ -18,7 +18,7 @@ package rongcloud
 //   C. 收口的反面：昵称/邮箱/手机号不得再参与命中、关键字不得被包成 %kw%
 //   D. 边界（按实现事实写预期：nickname 可为空串、不排除发送者自己）
 //
-// 2026-10-28 口径变更：加好友只允许按虾说号精确查找，`username ILIKE $1 OR
+// 2026-10-28 口径变更：加好友只允许按虾说一气号精确查找，`username ILIKE $1 OR
 // user_id = $1`，$1 是**原样关键字**。此前是五列 `%kw%` 模糊匹配，所以这里
 // 原本有一批「email/phone 是命中列」的断言 —— 那些现在全部反过来，见 C 组。
 //
@@ -559,7 +559,7 @@ func userSearchSQLChecks() []userSearchSQLCheck {
 		{"the om_ user_id exclusion `LEFT(user_id, 3) <> 'om_'",
 			regexp.MustCompile(`(?i)LEFT\(\s*user_id\s*,\s*3\s*\)\s*(?:<>|!=)\s*'om_'`)},
 		// 2026-11-20（QA5-DEF-08）：username 已彻底退出命中条件（它是登录账号，
-		// 不是虾说号），因此这里只剩 user_id 一条命中列。username 的「必须不出现」
+		// 不是虾说一气号），因此这里只剩 user_id 一条命中列。username 的「必须不出现」
 		// 断言在 TestUserSearchQueryShape 里单独写（见 userSearchHitsUsername）。
 		{"the exact `user_id = $1` hit column (legacy accounts without a username)",
 			regexp.MustCompile(`(?i)\buser_id\s*=\s*\$1\b`)},
@@ -567,12 +567,12 @@ func userSearchSQLChecks() []userSearchSQLCheck {
 			regexp.MustCompile(`(?i)ORDER\s+BY\s+created_at\s+DESC`)},
 		{"the row cap `LIMIT $2`", regexp.MustCompile(`(?i)LIMIT\s+\$2`)},
 		// 节点账号（智能体）也是可搜对象（2026-10-29）：C 端资料卡把节点自己的融云
-		// 账号当「虾说号」展示，搜不到就是死路。这两张表必须在同一条语句里 UNION，
+		// 账号当「虾说一气号」展示，搜不到就是死路。这两张表必须在同一条语句里 UNION，
 		// 不能改回「只查 claw_im_users」——那只证明真人还能搜到，证明不了节点。
 		{"the `UNION ALL` over node accounts", regexp.MustCompile(`(?i)\bUNION\s+ALL\b`)},
 		{"the node table `FROM rongcloud_node`",
 			regexp.MustCompile(`(?i)\bFROM\s+rongcloud_node\b`)},
-		{"a `rongcloud_user_id ILIKE $1` exact hit column (节点虾说号)",
+		{"a `rongcloud_user_id ILIKE $1` exact hit column (节点虾说一气号)",
 			userSearchILikeColumn("rongcloud_user_id")},
 		// 隐藏节点不得可搜：机器主节点（ai_type 空）与运维节点（'ops'）是内部管道，
 		// 判据与好友列表的 isHiddenNode（node_service.go:254）同源。
@@ -614,7 +614,7 @@ func userSearchNormalizeSQL(sql string) string {
 // usernameHitCheckName 是「username 不得参与命中」这条否定断言在反证表里的名字。
 // 它没有对应的 userSearchSQLChecks 条目（那张表只放「必须出现」的检查），
 // 由 TestUserSearchQueryChecksRejectBrokenSQL 单独分支处理。
-const usernameHitCheckName = "username 不是命中列（登录账号 ≠ 虾说号）"
+const usernameHitCheckName = "username 不是命中列（登录账号 ≠ 虾说一气号）"
 
 // userSearchHitsUsername 判定这条 SQL 是否把 username（登录账号）当成命中列。
 //
@@ -639,12 +639,12 @@ func TestUserSearchQueryShape(t *testing.T) {
 			t.Errorf("the search SQL is missing %s\n--- normalized SQL ---\n%s", check.what, sql)
 		}
 	}
-	// QA5-DEF-08：登录账号（phone/email 形态的 username）不能当虾说号用。
+	// QA5-DEF-08：登录账号（phone/email 形态的 username）不能当虾说一气号用。
 	// 早先这条 SQL 是 `username ILIKE $1 OR user_id = $1`，于是「输入好友手机号」
 	// 能直接搜到人 —— 好友搜索等于手机号反查器。
 	if userSearchHitsUsername(sql) {
 		t.Errorf("the WHERE clause still matches username against $1 — username 是登录账号"+
-			"（常为手机号/邮箱），加好友只允许按虾说号（user_id）精确查找\n--- normalized SQL ---\n%s", sql)
+			"（常为手机号/邮箱），加好友只允许按虾说一气号（user_id）精确查找\n--- normalized SQL ---\n%s", sql)
 	}
 
 	// 关键字绝不能拼进 SQL 文本：那既是注入面，也会让 `%` 退化成「捞全表」。
@@ -684,7 +684,7 @@ func TestUserSearchStopsHittingNicknameEmailAndPhone(t *testing.T) {
 	sql, _ := userSearchCapturedSQL(t)
 
 	if hits := userSearchForbiddenHits(sql); len(hits) != 0 {
-		t.Errorf("the WHERE clause still mentions %v — 加好友只允许按虾说号精确查找，"+
+		t.Errorf("the WHERE clause still mentions %v — 加好友只允许按虾说一气号精确查找，"+
 			"昵称/邮箱/手机号必须彻底退出命中条件\n--- normalized SQL ---\n%s", hits, sql)
 	}
 
@@ -879,7 +879,7 @@ func TestUserSearchQueryChecksRejectBrokenSQL(t *testing.T) {
 		{
 			// 节点也退化成大小写敏感：`codex_...` 与 `Codex_...` 认不出同一个节点。
 			name: "the node hit column stops being case-insensitive",
-			what: "a `rongcloud_user_id ILIKE $1` exact hit column (节点虾说号)",
+			what: "a `rongcloud_user_id ILIKE $1` exact hit column (节点虾说一气号)",
 			mutate: func(s string) string {
 				return strings.Replace(s, "n.rongcloud_user_id ILIKE $1", "n.rongcloud_user_id = $1", 1)
 			},
@@ -1283,7 +1283,7 @@ func TestUserSearchKeepsAnEmptyNicknameAndDoesNotFilterTheSender(t *testing.T) {
 
 // --- E. 节点账号（智能体）也可被搜到（2026-10-29） --------------------------
 
-// 为什么这条必须存在：C 端资料卡把节点自己的融云账号当「虾说号」展示并给了复制
+// 为什么这条必须存在：C 端资料卡把节点自己的融云账号当「虾说一气号」展示并给了复制
 // 按钮，用户复制去搜索却落空。修法是把 rongcloud_node 并进同一条 UNION，但两端
 // 客户端对「结果长什么样」有硬依赖，这三条不能只靠 SQL 文本证明：
 //
@@ -1292,7 +1292,7 @@ func TestUserSearchKeepsAnEmptyNicknameAndDoesNotFilterTheSender(t *testing.T) {
 //     恒回 403）；
 //   - `username` 必须与 `userId` 同值：web `pickExactShuoshuoId` 只保留
 //     `username`（无 username 时才看 userId）精确命中的行，不同值 = 用户搜到却
-//     被前端丢掉，界面仍是「没有找到这个虾说号」；
+//     被前端丢掉，界面仍是「没有找到这个虾说一气号」；
 //   - `nickname` 来自 rongcloud_user 的资料镜像（LEFT JOIN），查不到就留空串，
 //     由前端 `nickname || username` 兜底（与真人那条同口径）。
 func TestUserSearchReturnsNodeAccountsInTheShapeClientsExpect(t *testing.T) {
@@ -1317,7 +1317,7 @@ func TestUserSearchReturnsNodeAccountsInTheShapeClientsExpect(t *testing.T) {
 	}
 	if got.Username != rcID {
 		t.Errorf("username = %q, want %q — pickExactShuoshuoId 只按 username 精确命中，"+
-			"两者不同值时用户会看到「没有找到这个虾说号」", got.Username, rcID)
+			"两者不同值时用户会看到「没有找到这个虾说一气号」", got.Username, rcID)
 	}
 	if got.Nickname != "codex" {
 		t.Errorf("nickname = %q, want the rongcloud_user profile name", got.Nickname)
@@ -1339,7 +1339,7 @@ func TestUserSearchReturnsNodeAccountsInTheShapeClientsExpect(t *testing.T) {
 //
 // 背景：搜索结果的数据源是本地两张表（claw_im_users / rongcloud_node LEFT JOIN
 // rongcloud_user）。镜像是投影，节点换过名字、或者 rongcloud_user 里根本没有那一行
-// 时，回包只剩一串 rc_node_...，前端只能显示 id。虾说号本身就是融云 userId，所以
+// 时，回包只剩一串 rc_node_...，前端只能显示 id。虾说一气号本身就是融云 userId，所以
 // 命中后拿它问一次 /user/info.json 就能拿到注册时的真名和头像。
 //
 // 这批用例钉住三件事：

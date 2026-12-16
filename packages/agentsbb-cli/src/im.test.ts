@@ -1844,7 +1844,7 @@ describe("MessageDispatcher chat_stream streaming", () => {
         onDelta: (d: string, r?: string, a?: ActivityStep[]) => void,
       ) => {
         // 先只报工具调用、正文久久不来：过程流必须靠补偿帧自己上屏。
-        onDelta("", undefined, [{ id: "t1", kind: "search", label: "联网搜索", detail: "虾说", status: "running" }])
+        onDelta("", undefined, [{ id: "t1", kind: "search", label: "联网搜索", detail: "虾说一气", status: "running" }])
         await new Promise((r) => setTimeout(r, 700))
         onDelta("答案")
         return "答案"

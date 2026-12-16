@@ -181,7 +181,7 @@ export function wholeMachineActionRejection(
   if (!scope) return null;
   if (action === "stop") {
     return `运维助手只负责本账号（${scope}），不能整机下线：\`agentsbb stop\` 会把本机所有智能体一起停掉。\n`
-      + "恢复本账号在线请用 `agentsbb start`（幂等，不会动已运行的智能体）；确实要整机下线，请在虾说设备页操作。";
+      + "恢复本账号在线请用 `agentsbb start`（幂等，不会动已运行的智能体）；确实要整机下线，请在虾说一气设备页操作。";
   }
   return `运维助手只负责本账号（${scope}），不能整机重启：\`agentsbb restart\` 会连本机其他智能体一起重启。\n`
     + "确实需要整机重启时，先用 `agentsbb restart --all-agents`，并先向用户确认影响范围。";

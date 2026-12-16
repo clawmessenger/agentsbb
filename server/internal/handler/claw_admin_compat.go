@@ -1,4 +1,4 @@
-// Package handler - 虾说 admin-web 兼容层。
+// Package handler - 虾说一气 admin-web 兼容层。
 //
 // 移植旧 Python 后端 /api/admin/* 的公开 HTTP 契约到 Go，供
 // agentsbb-admin-web 直连。账号存 claw_admin_users（独立表）。
@@ -365,7 +365,7 @@ const clawAdminUserSelect = `
 	       u.created_at, u.updated_at
 	FROM claw_im_users u`
 
-var clawAdminUserAccountTypes = map[string]bool{"normal": true, "operation": true}
+var clawAdminUserAccountTypes = map[string]bool{"normal": true, "operation": true, "ai": true}
 
 // clawAdminOpsUserPlatformExpr 运维账号的「AI 类型」：融云昵称形如
 // 「qwen 运维」「opencode 运维」时取平台名，机器级通用运维（昵称就叫
@@ -377,8 +377,9 @@ const clawAdminOpsUserPlatformExpr = `CASE
 
 const clawAdminOpsUserSelect = `
 	SELECT n.rongcloud_user_id, COALESCE(NULLIF(ru.name,''), n.rongcloud_user_id),
-	       '', '', '', COALESCE(ru.portrait_uri,''), ` + clawAdminOpsStatusExpr + `, 'operation',
-	       ` + clawAdminOpsUserPlatformExpr + `,
+	       '', '', '', COALESCE(ru.portrait_uri,''), ` + clawAdminOpsStatusExpr + `,
+	       CASE WHEN n.ai_type = 'ops' THEN 'operation' ELSE 'ai' END,
+	       CASE WHEN n.ai_type = 'ops' THEN ` + clawAdminOpsUserPlatformExpr + ` ELSE n.ai_type END,
 	       n.created_at, n.updated_at
 	FROM rongcloud_node n
 	LEFT JOIN rongcloud_user ru ON ru.rongcloud_user_id = n.rongcloud_user_id`
@@ -386,10 +387,9 @@ const clawAdminOpsUserSelect = `
 // clawAdminUserListSources 组装两个数据源的过滤子句。两侧共用同一组参数
 // （Postgres 参数按整条 SQL 编号，同一 $n 可在 UNION 两侧重复出现）。
 func clawAdminUserListSources(keyword, status, accountType, aiType string) (whereA, whereB string, args []interface{}) {
-	// 运维侧只看 ai_type='ops' 的真实运维账号：rongcloud_node 里还有大量
-	// agent 节点行（opencode/codex/…），它们不是 IM 账号，不该出现在用户管理。
-	// 列表页描述与看板统计都按这个口径，这里补齐过滤让三处一致。
-	whereA, whereB = " WHERE TRUE", " WHERE n.ai_type = 'ops'"
+	// 节点侧列出全部融云节点（运维账号 + 各平台 agent 节点），与融云控制台
+	// 的用户口径对齐；account_type 过滤按运维/智能体拆分。
+	whereA, whereB = " WHERE TRUE", " WHERE TRUE"
 	if keyword != "" {
 		args = append(args, clawAdminLikePattern(keyword))
 		n := len(args)
@@ -407,6 +407,10 @@ func clawAdminUserListSources(keyword, status, accountType, aiType string) (wher
 	switch accountType {
 	case "operation":
 		whereA += " AND " + clawAdminOperationUserPredicate
+		whereB += " AND n.ai_type = 'ops'"
+	case "ai":
+		whereA += " AND FALSE"
+		whereB += " AND COALESCE(n.ai_type,'') <> '' AND n.ai_type <> 'ops'"
 	case "normal":
 		whereA += " AND NOT " + clawAdminOperationUserPredicate
 		whereB += " AND FALSE"

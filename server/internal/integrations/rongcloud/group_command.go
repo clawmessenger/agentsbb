@@ -106,7 +106,7 @@ type GroupMirror struct {
 	SetOwner func(ctx context.Context, groupID, newOwnerID string) error
 	// DeleteGroup drops the group (members cascade) — the dismiss path.
 	DeleteGroup func(ctx context.Context, groupID string) error
-	// ResolveMemberIDs 把客户端可能混入的非融云身份标识（username / 虾说号 /
+	// ResolveMemberIDs 把客户端可能混入的非融云身份标识（username / 虾说一气号 /
 	// 手机号 / 邮箱）反查成融云 userId，返回 identifier -> rongcloudUserID 的
 	// 映射；查不到的标识不进 map，调用方原样保留。nil 表示未装配（历史行为，
 	// 现有测试 stub 都不设置），建群链路完全不启用身份归一。

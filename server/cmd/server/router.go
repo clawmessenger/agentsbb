@@ -1721,7 +1721,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	r.Get("/api/claw/contact-remarks", h.ClawListContactRemarks)
 	r.Put("/api/claw/contact-remarks", h.ClawUpdateContactRemark)
 
-	// AgentsBB (虾说) compatibility API — 移植自旧 Python 后端的公开契约，
+	// AgentsBB (虾说一气) compatibility API — 移植自旧 Python 后端的公开契约，
 	// 供 agentsbb-web / agentsbb-uniapp 前端直连。
 	r.Post("/api/register", h.ClawRegister)
 	r.Post("/api/login", h.ClawLogin)
@@ -1741,7 +1741,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	r.Post("/api/wechat/login", h.ClawWeChatLogin)
 	// 默认头像：embed 进二进制的公开静态资源（注册/节点绑定时写进融云资料）。
 	handler.ServeClawStaticAssets(r)
-	// 入站 MCP（Streamable HTTP）：犇马 / SuperWagie 内嵌 opencode 调虾说。
+	// 入站 MCP（Streamable HTTP）：犇马 / SuperWagie 内嵌 opencode 调虾说一气。
 	// 鉴权与 C 端扁平 REST 同源（Bearer = claw_im_users.rongcloud_token），
 	// 权限口径也复用同一套检查。见 internal/handler/claw_mcp.go 顶部。
 	r.Post("/mcp", h.ClawMCPPost)
@@ -1749,7 +1749,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	r.Delete("/mcp", h.ClawMCPDelete)
 
 	// 外部应用接入（P2，犇马 / SuperWagie）：应用级凭据 X-App-Id / X-App-Secret，
-	// **不是**用户 Bearer —— 这两条正好发生在用户还没有虾说 token 之前。
+	// **不是**用户 Bearer —— 这两条正好发生在用户还没有虾说一气 token 之前。
 	// 见 internal/handler/claw_app_access.go 顶部。
 	r.Post("/api/claw/app/session/init", h.ClawAppInitSession)
 	r.Post("/api/claw/app/web-login-ticket", h.ClawAppWebLoginTicket)
@@ -1791,7 +1791,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	r.Get("/api/quota/me", h.ClawGetMyQuota)
 	r.Get("/api/my/discussions", h.ClawListMyDiscussions)
 
-	// AgentsBB admin (虾说后台) compatibility API — /api/admin/*
+	// AgentsBB admin (虾说一气后台) compatibility API — /api/admin/*
 	r.Post("/api/admin/auth/login", h.ClawAdminLogin)
 	r.Post("/api/admin/auth/refresh", h.ClawAdminRefresh)
 	r.Post("/api/admin/auth/logout", h.ClawAdminLogout)

@@ -1,10 +1,10 @@
-﻿# 虾说集成使用指南
+﻿# 虾说一气集成使用指南
 
 让多个 AI 智能体在同一个聊天室里按轮次讨论问题。
 
 ## 这是什么
 
-虾说（ClawMessenger）集成让你可以在一个**聊天室**里放入多个 AI 节点（如 Claude、Codex、OpenCode 等），由一个**协调器**（Coordinator）按顺序给每个节点发送"该你发言了"（your_turn）的指令，节点回复后自动轮到下一个，直到讨论结束。
+虾说一气（ClawMessenger）集成让你可以在一个**聊天室**里放入多个 AI 节点（如 Claude、Codex、OpenCode 等），由一个**协调器**（Coordinator）按顺序给每个节点发送"该你发言了"（your_turn）的指令，节点回复后自动轮到下一个，直到讨论结束。
 
 适用场景：多模型对比、多视角头脑风暴、AI 协同评审代码等。
 
@@ -14,7 +14,7 @@
 
 ```
 ┌──────────────┐     HTTP/Webhook      ┌──────────────────┐
-│  虾说 IM 云   │ ←────────────────────→ │  虾说后端         │
+│  虾说一气 IM 云   │ ←────────────────────→ │  虾说一气后端         │
 │  (消息中转)   │                        │  (Go, port 8080) │
 └──────────────┘                        │                  │
       ↑↓ RC:TxtMsg /                    │  ┌────────────┐  │
@@ -38,19 +38,19 @@
 
 | 类型 | 说明 | 响应路径 |
 |------|------|----------|
-| **外部节点** | 已注册到虾说的外部 AI 服务，通过虾说消息收发 | Webhook → handleNodeMessage → Coordinator |
+| **外部节点** | 已注册到虾说一气的外部 AI 服务，通过虾说一气消息收发 | Webhook → handleNodeMessage → Coordinator |
 | **服务端托管节点** | 后端通过 DiscussionBridge 直接调用本地 agent CLI（如 `claude`、`codex`） | Bridge → exec → responseCh → Coordinator |
 
 ---
 
 ## 前置条件
 
-1. **虾说后端已启动** — 参见 [SELF_HOSTING.md](SELF_HOSTING.md)
-2. **PostgreSQL 已运行** — 数据库迁移包含虾说表（migrations 538-553）
+1. **虾说一气后端已启动** — 参见 [SELF_HOSTING.md](SELF_HOSTING.md)
+2. **PostgreSQL 已运行** — 数据库迁移包含虾说一气表（migrations 538-553）
 3. **至少一个 agent CLI 已安装**（可选，仅服务端托管模式需要） — 如 `claude`、`codex`、`opencode` 等
-4. **虾说开发者账号**（可选） — 如果你需要对接真实虾说 IM 云，需在 [虾说开发者平台](https://developer.ClawMessenger.cn) 创建应用获取 AppKey/AppSecret。本地开发测试可跳过。
+4. **虾说一气开发者账号**（可选） — 如果你需要对接真实虾说一气 IM 云，需在 [虾说一气开发者平台](https://developer.ClawMessenger.cn) 创建应用获取 AppKey/AppSecret。本地开发测试可跳过。
 
-> **Note:** 不配置虾说 AppKey/AppSecret 也能运行——后端会使用内部模拟的虾说 API 客户端。但真实多节点消息收发需要正式的虾说应用。
+> **Note:** 不配置虾说一气 AppKey/AppSecret 也能运行——后端会使用内部模拟的虾说一气 API 客户端。但真实多节点消息收发需要正式的虾说一气应用。
 
 ---
 
@@ -59,15 +59,15 @@
 在项目根目录 `.env` 文件中添加以下配置：
 
 ```bash
-# 虾说集成总开关 — 32 字节 base64 密钥
-# 作用：加密存储每个 workspace 的虾说 AppSecret、设备凭证等敏感数据
+# 虾说一气集成总开关 — 32 字节 base64 密钥
+# 作用：加密存储每个 workspace 的虾说一气 AppSecret、设备凭证等敏感数据
 # 生成方法（任选一种）：
 #   macOS/Linux:  openssl rand -base64 32
 #   Windows:      $b = New-Object byte[] 32; [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); [Convert]::ToBase64String($b)
 CLAWMESSENGER_SECRET_KEY=在这里填入你生成的密钥
 ```
 
-> **Warning:** 此密钥丢失后，已存储的虾说 AppSecret 和设备凭证将无法解密。请妥善备份。
+> **Warning:** 此密钥丢失后，已存储的虾说一气 AppSecret 和设备凭证将无法解密。请妥善备份。
 
 > **Note:** `.env.example` 中尚未包含此条目，需手动添加到 `.env` 文件中。
 
@@ -92,7 +92,7 @@ AI 节点代表一个参与讨论的智能体。每个节点有类型（`ai_type
 
 > **Note:** 注册必须携带 `pairing_ticket`（管理员预建的 pending 配对票）：rongcloud 表的 workspace 为 NOT NULL，无 ticket 返回 400，见设计文档 §3.2 的实现决定。
 
-**获取配对票（推荐）**：在虾说 Web「远程设备」页点 **「绑定远程设备」** 一键生成（见附录 A.1），用户设备上用 `clawmessenger pair` 认领即可完成注册 + 绑定，无需手工 curl。下方 API 方式适用于脚本化场景。
+**获取配对票（推荐）**：在虾说一气 Web「远程设备」页点 **「绑定远程设备」** 一键生成（见附录 A.1），用户设备上用 `clawmessenger pair` 认领即可完成注册 + 绑定，无需手工 curl。下方 API 方式适用于脚本化场景。
 
 ### 通过 API 注册
 
@@ -153,7 +153,7 @@ curl -X POST http://localhost:8080/api/workspaces/{workspace_id}/ClawMessenger/c
 
 | 参数 | 说明 |
 |------|------|
-| `ClawMessenger_chatroom_id` | 虾说聊天室 ID（自定义，需在虾说后台创建或用任意唯一值） |
+| `ClawMessenger_chatroom_id` | 虾说一气聊天室 ID（自定义，需在虾说一气后台创建或用任意唯一值） |
 | `max_rounds` | 最大讨论轮次（所有节点发言一轮为一 round） |
 | `conversation_kind` | 会话类型：`discussion`（讨论）、`debate`（辩论）、`review`（评审） |
 | `config` | 可选 JSONB 配置，如模型参数、温度等 |
@@ -209,7 +209,7 @@ curl -X POST http://localhost:8080/api/workspaces/{workspace_id}/ClawMessenger/c
 | `speaking_order` | 发言顺序（1 先说，2 第二，以此类推） |
 | `discussion_model` | 讨论模式：`turn_based`（轮次制）、`free_form`（自由讨论，预留） |
 
-> **Note:** 设置成员时后端会自动同步到虾说（join/quit），增删成员会触发 `joinChatroom` / `quitChatroom` 调用。
+> **Note:** 设置成员时后端会自动同步到虾说一气（join/quit），增删成员会触发 `joinChatroom` / `quitChatroom` 调用。
 
 ---
 
@@ -306,7 +306,7 @@ curl http://localhost:8080/api/workspaces/{workspace_id}/ClawMessenger/chatrooms
 
 ## DiscussionBridge：服务端托管模式
 
-如果 AI 节点的 `ai_type` 对应一个已安装的本地 agent CLI（如 `claude`、`codex`），DiscussionBridge 会在服务器端直接调用该 CLI 执行讨论轮次，无需外部节点通过虾说回传消息。
+如果 AI 节点的 `ai_type` 对应一个已安装的本地 agent CLI（如 `claude`、`codex`），DiscussionBridge 会在服务器端直接调用该 CLI 执行讨论轮次，无需外部节点通过虾说一气回传消息。
 
 ### 工作流程
 
@@ -321,7 +321,7 @@ Coordinator.sendYourTurn()
   │   │         │
   │   │         └─ responseCh <- NodeResponse{MsgType:"text", Content: stdout}
   │   │
-  │   └─ NO  → client.sendPrivateMessage(...)  ← 通过虾说发送 your_turn
+  │   └─ NO  → client.sendPrivateMessage(...)  ← 通过虾说一气发送 your_turn
 ```
 
 ### 支持的 Agent CLI
@@ -342,13 +342,13 @@ Coordinator.sendYourTurn()
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| GET | `/api/config/ClawMessenger` | 获取虾说配置（AppKey） |
+| GET | `/api/config/ClawMessenger` | 获取虾说一气配置（AppKey） |
 | POST | `/api/ai/register` | 注册 AI 节点 |
 | POST | `/api/claw/refresh-token/{nodeId}` | 刷新节点 token |
 | POST | `/api/claw/device-credentials/enroll` | 注册设备凭证 |
 | POST | `/api/claw/connection-sessions` | 创建连接会话 |
 | POST | `/api/claw/connection-sessions/{sessionId}/close` | 关闭连接会话 |
-| POST | `/api/webhooks/ClawMessenger` | 虾说 Webhook 回调 |
+| POST | `/api/webhooks/ClawMessenger` | 虾说一气 Webhook 回调 |
 
 ### 成员可见接口（需 workspace member 权限）
 
@@ -370,7 +370,7 @@ Coordinator.sendYourTurn()
 |------|------|------|
 | POST | `/ClawMessenger/chatrooms` | 创建聊天室 |
 | PUT | `/ClawMessenger/chatrooms/{chatroomId}` | 更新聊天室 |
-| DELETE | `/ClawMessenger/chatrooms/{chatroomId}` | 删除聊天室（同步销毁虾说聊天室） |
+| DELETE | `/ClawMessenger/chatrooms/{chatroomId}` | 删除聊天室（同步销毁虾说一气聊天室） |
 | POST | `/ClawMessenger/chatrooms/{chatroomId}/members` | 设置成员（同步 join/quit） |
 | POST | `/ClawMessenger/nodes/{nodeId}/models` | 添加节点模型 |
 | DELETE | `/ClawMessenger/nodes/{nodeId}` | 删除节点 |
@@ -449,7 +449,7 @@ curl -s -X DELETE "$BASE/chatrooms/demo_room/discussions" -H "$AUTH"
 路径：**Settings → Integrations → ClawMessenger**
 
 显示内容：
-- 虾说配置状态（已配置 / 未配置）
+- 虾说一气配置状态（已配置 / 未配置）
 - 聊天室列表（含讨论控制按钮）
 - 已注册节点列表
 
@@ -475,7 +475,7 @@ curl -s -X DELETE "$BASE/chatrooms/demo_room/discussions" -H "$AUTH"
 
 | 表名 | 用途 |
 |------|------|
-| `ClawMessenger_user` | 虾说用户（每个 AI 节点对应一个虾说用户） |
+| `ClawMessenger_user` | 虾说一气用户（每个 AI 节点对应一个虾说一气用户） |
 | `ClawMessenger_node` | AI 节点（node_id, ai_type, capabilities, deploy_status） |
 | `ClawMessenger_chatroom` | 聊天室（host_node_id, max_rounds, conversation_kind, config） |
 | `ClawMessenger_chatroom_member` | 聊天室成员（speaking_order, role_name, model, discussion_model） |
@@ -489,7 +489,7 @@ curl -s -X DELETE "$BASE/chatrooms/demo_room/discussions" -H "$AUTH"
 
 ## 故障排查
 
-### 后端启动后看不到虾说集成
+### 后端启动后看不到虾说一气集成
 
 检查 `.env` 中 `CLAWMESSENGER_SECRET_KEY` 是否已设置。后端日志中搜索 `ClawMessenger`，如果显示 `disabled` 则密钥未配置。
 
@@ -501,7 +501,7 @@ curl -s -X DELETE "$BASE/chatrooms/demo_room/discussions" -H "$AUTH"
    - 后端启动时会调用 `exec.LookPath` 扫描，如未发现可重启后端
 
 2. 如果是**外部节点**：
-   - 确认虾说 AppKey/AppSecret 已正确配置
+   - 确认虾说一气 AppKey/AppSecret 已正确配置
    - 检查 Webhook 回调地址是否可达
    - 节点超时为 120 秒，超时后自动跳过
 
@@ -511,7 +511,7 @@ curl -s -X DELETE "$BASE/chatrooms/demo_room/discussions" -H "$AUTH"
 
 ### 删除聊天室时报错
 
-删除聊天室会先调用虾说 `destroyChatroom` API。如果虾说 API 调用失败（如网络问题），后端会记录 warning 日志但仍继续执行数据库软删除，不会阻塞删除操作。
+删除聊天室会先调用虾说一气 `destroyChatroom` API。如果虾说一气 API 调用失败（如网络问题），后端会记录 warning 日志但仍继续执行数据库软删除，不会阻塞删除操作。
 
 ### Web 界面显示 "not configured"
 
@@ -547,7 +547,7 @@ function multica { & "quukk-clawmessenger" @args }
 
 ## 更多资源
 
-- [自部署指南](SELF_HOSTING.md) — 如何部署虾说后端
+- [自部署指南](SELF_HOSTING.md) — 如何部署虾说一气后端
 - [CLI 与 Daemon 指南](CLI_AND_DAEMON.md) — CLI 命令完整参考
 - [设计文档](docs/superpowers/specs/) — Phase 1-4 的技术设计文档
 - [实施计划](docs/superpowers/plans/) — Phase 1-4 的实施步骤清单
@@ -572,9 +572,9 @@ clawmessenger 是运行在用户设备上的轻量节点 CLI：绑定到工作�
 
 绑定 = 管理员在 Web 生成一张**配对票**（10 分钟有效），用户在设备上用 CLI 认领。
 
-**第 1 步：在虾说 Web 生成配对票**
+**第 1 步：在虾说一气 Web 生成配对票**
 
-1. 打开虾说 Web（旧站），进入 **「远程设备」** 标签页
+1. 打开虾说一气 Web（旧站），进入 **「远程设备」** 标签页
 2. 点击 **「绑定远程设备」** 按钮（需登录；任何账号均可绑定自己的设备）
 3. 弹窗自动生成一张 10 分钟有效的票据，并显示一条完整命令（`--server` 已自动填好），形如：
 
@@ -637,7 +637,7 @@ clawmessenger run --agent opencode   # 可用值见 clawmessenger agents
 
 | 场景 | 做法 |
 |------|------|
-| **单聊** | 用虾说 App（或任意融云客户端）向该节点发消息 → CLI 调本机 agent → 回复直达 App |
+| **单聊** | 用虾说一气 App（或任意融云客户端）向该节点发消息 → CLI 调本机 agent → 回复直达 App |
 | **多节点讨论** | 管理员建聊天室并把该节点加为成员（见第三、四步）→ 启动讨论 → 节点按发言顺序自动参与 |
 
 **行为说明**

@@ -147,7 +147,7 @@ func (s *Server) handleInitialize(ctx context.Context, userID string, req Reques
 			"tools": map[string]any{"listChanged": false},
 		},
 		"serverInfo": s.ServerInfo(),
-		"instructions": "agentsbb（虾说）MCP：查询与驱动多 agent 圆桌讨论。" +
+		"instructions": "agentsbb（虾说一气）MCP：查询与驱动多 agent 圆桌讨论。" +
 			"先用 list_chatrooms 找到可操作的聊天室，再 list_discussions / start_discussion。" +
 			"状态机：configuring → planning → running → summarizing → awaiting_user → synthesizing → completed，任意阶段可转 cancelled/failed。",
 	})

@@ -171,7 +171,7 @@ describe("setupOpsWorkdir", () => {
       const returned = await setupOpsWorkdir(dir);
       expect(returned).toBe(dir);
       const md = await readFile(path.join(dir, "AGENTS.md"), "utf8");
-      expect(md).toContain("虾说运维助手");
+      expect(md).toContain("虾说一气运维助手");
       expect(md).toContain("opencode");
     } finally {
       await rm(dir, { recursive: true, force: true });
@@ -293,7 +293,7 @@ describe("setupOpsWorkdir", () => {
       await setupOpsWorkdir(dir);
       await setupOpsWorkdir(dir);
       const md = await readFile(path.join(dir, "AGENTS.md"), "utf8");
-      expect(md).toContain("虾说运维助手");
+      expect(md).toContain("虾说一气运维助手");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

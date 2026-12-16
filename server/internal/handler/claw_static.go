@@ -8,7 +8,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/integrations/rongcloud"
 )
 
-// claw_static.go 提供 C 端（虾说）默认头像的托管与 URL 决议。
+// claw_static.go 提供 C 端（虾说一气）默认头像的托管与 URL 决议。
 //
 // 背景：注册（web/uniapp）与 AI 节点绑定在融云侧只写昵称、不写头像 ——
 // getToken 对已存在用户不更新资料，于是融云好友列表/会话里这些账号长期显示

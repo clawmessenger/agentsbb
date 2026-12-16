@@ -2,19 +2,19 @@
 
 日期：2026-09-23
 状态：已批准（设计阶段完成）
-项目：虾说业务对接 claw-messenger（Multica）— 子项目 1：融云 Channel 适配器
+项目：虾说一气业务对接 claw-messenger（Multica）— 子项目 1：融云 Channel 适配器
 
 ## 背景
 
-虾说是一个业务平台（圆桌讨论 Discussion、聊天室管理 Chatroom、IoT 设备控制 Device、节点模型目录 NodeModelCatalog），其全部交互层依托融云 IM。此前自建后端将被 claw-messenger（Multica，开源）替代，约束为**尽量不修改源码**，以便官方更新时可轻松合并。
+虾说一气是一个业务平台（圆桌讨论 Discussion、聊天室管理 Chatroom、IoT 设备控制 Device、节点模型目录 NodeModelCatalog），其全部交互层依托融云 IM。此前自建后端将被 claw-messenger（Multica，开源）替代，约束为**尽量不修改源码**，以便官方更新时可轻松合并。
 
 以下决策已与用户全部确认：
 
 1. 融云作为 Channel 适配器接入（参照 Lark/Feishu 模式）。
-2. 保留虾说 AI 节点模型 — 每个 AI 角色/agent 是独立融云 IM 用户（nodeId）。
-3. 全部保留虾说业务模块：Discussion、Chatroom、Device、NodeModelCatalog。
-4. 虾说 system 节点业务逻辑嵌入融云 Channel 适配器内部。
-5. 保留虾说独立前端（web React+Vite + uniapp Vue）；claw-messenger 作为后端平台。
+2. 保留虾说一气 AI 节点模型 — 每个 AI 角色/agent 是独立融云 IM 用户（nodeId）。
+3. 全部保留虾说一气业务模块：Discussion、Chatroom、Device、NodeModelCatalog。
+4. 虾说一气 system 节点业务逻辑嵌入融云 Channel 适配器内部。
+5. 保留虾说一气独立前端（web React+Vite + uniapp Vue）；claw-messenger 作为后端平台。
 6. 所有消息交互全部通过融云 IM 直连（前端 ↔ 融云 ↔ 后端），不存在服务器直连前端的 HTTP 消息通道。
 7. AI 节点通过 bridge 包注册并交互（子项目 2，另出 spec）。
 8. 在上游 claw-messenger 上做扩展，不使用 quukk fork 的代码；fork 仅作协议和业务逻辑参考。
@@ -35,7 +35,7 @@
 适配器是 Go 包，位于 `server/internal/integrations/rongcloud/`，注册到 channel Registry。
 
 ```
-虾说前端（融云 SDK）
+虾说一气前端（融云 SDK）
     │ command 消息（RC:CmdMsg）
     ▼
 融云 IM Server

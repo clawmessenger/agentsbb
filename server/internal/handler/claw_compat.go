@@ -1,4 +1,4 @@
-// Package handler - 虾说（AgentsBB Web/uniapp）兼容层。
+// Package handler - 虾说一气（AgentsBB Web/uniapp）兼容层。
 //
 // 纯增量扩展：把旧 Python 后端的公开 HTTP 契约（/api/login、/api/register、
 // /api/user/*、/api/config/user-guide）移植到 Go 后端，供 agentsbb-web /
@@ -299,10 +299,10 @@ func (h *Handler) clawQueryUser(ctx context.Context, field string, arg string) (
 	return &u, nil
 }
 
-// clawQueryUserByIdentifier 按「登录账号 / 虾说号 / 手机号 / 邮箱」找账号。
+// clawQueryUserByIdentifier 按「登录账号 / 虾说一气号 / 手机号 / 邮箱」找账号。
 //
 // 为什么要一次查四种：用户记不住自己当初是用哪个注册的，而 `claw_im_users` 里
-// 这四列都可能唯一（虾说号是主键、username 有 UNIQUE、手机号/邮箱由绑定接口保证
+// 这四列都可能唯一（虾说一气号是主键、username 有 UNIQUE、手机号/邮箱由绑定接口保证
 // 唯一）。登录框只给一个输入框，服务端就得负责认出它是哪种。
 //
 // 优先级写进 ORDER BY 而不是分四次查：一次往返就把「username 优先于手机号」
@@ -817,7 +817,7 @@ func (h *Handler) ClawUserUpdate(w http.ResponseWriter, r *http.Request) {
 	// 同步本地镜像 rongcloud_user（QA5-DEF-07）：这一行才是通讯录 / 群成员 / 讨论
 	// 花名册的数据源（service=user|group getProfiles 读它）。此前只写
 	// claw_im_users + 推融云，镜像永远是注册时的默认头像 —— 同一个人在自己顶部
-	// 导航是新头像，在别人的通讯录里却是默认虾说图标。
+	// 导航是新头像，在别人的通讯录里却是默认虾说一气图标。
 	//
 	// 只 UPDATE 不 INSERT：镜像行的 workspace_id 由节点装配流程决定，读路径上
 	// 凭空造一行会让节点列表多出一个「无 workspace 的人」。行不存在时

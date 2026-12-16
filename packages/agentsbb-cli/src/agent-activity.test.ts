@@ -63,9 +63,9 @@ describe("summarizeToolDetail", () => {
 describe("createActivityTracker · claude", () => {
   it("content_block_start 起步、content_block_stop 收尾", () => {
     const tracker = createActivityTracker();
-    expect(tracker.push(claudeToolStart(1, "toolu_1", "WebSearch", { query: "虾说 讨论组" }))).toBe(true);
+    expect(tracker.push(claudeToolStart(1, "toolu_1", "WebSearch", { query: "虾说一气 讨论组" }))).toBe(true);
     expect(tracker.snapshot()).toMatchObject([{
-      id: "toolu_1", kind: "search", label: "联网搜索", detail: "虾说 讨论组", status: "running",
+      id: "toolu_1", kind: "search", label: "联网搜索", detail: "虾说一气 讨论组", status: "running",
     }]);
     expect(tracker.push(claudeBlockStop(1))).toBe(true);
     expect(tracker.snapshot()[0]?.status).toBe("done");

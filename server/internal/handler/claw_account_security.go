@@ -288,7 +288,7 @@ func (h *Handler) ClawUserWeChatBind(w http.ResponseWriter, r *http.Request) {
 		"SELECT user_id FROM claw_im_users WHERE wechat_openid=$1 AND user_id<>$2 LIMIT 1",
 		openID, userID).Scan(&otherID)
 	if err == nil {
-		clawJSON(w, 409, 409, "该微信已绑定其他虾说账号", nil)
+		clawJSON(w, 409, 409, "该微信已绑定其他虾说一气账号", nil)
 		return
 	}
 	if err != pgx.ErrNoRows {
@@ -301,7 +301,7 @@ func (h *Handler) ClawUserWeChatBind(w http.ResponseWriter, r *http.Request) {
 		openID, userID); err != nil {
 		// 唯一索引兜底并发：两个账号同时绑同一个 openid 时，先到的成功，
 		// 后到的在这里撞唯一键 —— 对外仍是 409，不会写进两条。
-		clawJSON(w, 409, 409, "该微信已绑定其他虾说账号", nil)
+		clawJSON(w, 409, 409, "该微信已绑定其他虾说一气账号", nil)
 		return
 	}
 	clawJSON(w, 200, 200, "微信已绑定", map[string]interface{}{

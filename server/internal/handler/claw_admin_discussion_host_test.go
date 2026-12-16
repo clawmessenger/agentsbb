@@ -227,7 +227,7 @@ func (f *discussionHostFixture) putBody(version int, modelProvider, model *strin
 		"expected_config_version":    version,
 		"enabled":                    true,
 		"node_id":                    f.nodeUUID,
-		"display_name":               "虾说讨论主持人",
+		"display_name":               "虾说一气讨论主持人",
 		"avatar":                     "https://example.test/host.png",
 		"role_recommendation_prompt": "推荐互补角色",
 		"discussion_host_prompt":     "你是中立主持人",

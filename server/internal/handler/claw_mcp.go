@@ -1,6 +1,6 @@
 // MCP（Model Context Protocol）入站端点：POST /mcp。
 //
-// 这是「犇马 / SuperWagie 内嵌 opencode 调虾说」的通道。设计依据见
+// 这是「犇马 / SuperWagie 内嵌 opencode 调虾说一气」的通道。设计依据见
 // docs/方案与报告/方案-MCP开放接口-20261124.md：
 //
 //   - 传输：Streamable HTTP 的纯 JSON 响应模式（客户端只收 SSE 时也回一条 SSE 帧）；

@@ -228,11 +228,11 @@ type mcpTool struct {
 
 func TestClawMCPTruncateUTF8KeepsRunesWhole(t *testing.T) {
 	// 每个汉字 3 字节；limit=4 时不能劈开第二个字。
-	out := clawMCPTruncateUTF8("虾说虾说", 4)
+	out := clawMCPTruncateUTF8("虾说一气虾说一气", 4)
 	if out != "虾" {
 		t.Fatalf("truncated = %q", out)
 	}
-	if !strings.HasPrefix("虾说虾说", out) {
+	if !strings.HasPrefix("虾说一气虾说一气", out) {
 		t.Fatal("truncation must be a prefix")
 	}
 }
