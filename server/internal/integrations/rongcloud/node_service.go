@@ -72,10 +72,9 @@ type NodeService struct {
 	// regenerated during this change), so the projection is read/written with
 	// plain SQL. Guarded by mu; set through SetClaimDB.
 	claimDB db.DBTX
-	// unifiedAccount 打开单账号身份模型：设备端所有 agent（含 ops）复用
-	// 认领用户的 claw_im_users.rongcloud_token 登录融云，消息按 envelope 里的
-	// machineId/agent/sessionId 路由，不再每台机器每个 agent 各开一个账号。
-	// 默认关闭，保持旧设备端行为；通过 SetUnifiedAccountEnabled 打开。
+	// unifiedAccount 打开单账号身份模型：设备端各 agent（含 ops）复用认领用户
+	// 的 claw_im_users.rongcloud_token 登录融云，不再每台机器/每个 agent 注册
+	// 独立融云账号；消息按 envelope 的 machineId/agent/sessionId 路由。
 	unifiedAccount atomic.Bool
 }
 
@@ -108,8 +107,9 @@ func (s *NodeService) UnifiedAccountEnabled() bool {
 }
 
 // sharedUserToken 返回机器认领用户（claw_im_users）的融云登录凭据。
+// 优先取机器主节点自己的 claimed_by_user_id；机器主节点通常不单独写归属，
+// 则回落到同机任一已认领 agent 节点上的 claimed_by_user_id。
 // 融云 id 就是 user_id 本身，token 取 claw_im_users.rongcloud_token。
-// 认领缺失或 token 为空时返回 ok=false，调用方退回按 agent 独立账号。
 func (s *NodeService) sharedUserToken(ctx context.Context, machineNode db.RongcloudNode) (userID, token string, ok bool) {
 	dbtx := s.claimStore()
 	if dbtx == nil {
@@ -119,9 +119,6 @@ func (s *NodeService) sharedUserToken(ctx context.Context, machineNode db.Rongcl
 		userID = strings.TrimSpace(machineNode.ClaimedByUserID.String)
 	}
 	if userID == "" {
-		// 机器主节点的 claimed_by_user_id 历史/常规配对路径并不写入，
-		// 真正的归属投影落在同机的 agent 节点上（bind 时逐个 SetNodeClaim）。
-		// 从同机任一已认领节点反查认领用户。
 		machineID := strings.TrimSpace(machineNode.MachineID)
 		if machineID == "" {
 			machineID = strings.TrimPrefix(machineNode.RongcloudUserID, "rc_node_")
@@ -757,16 +754,18 @@ func (s *NodeService) LegacyNodeRecords(ctx context.Context, userID string) ([]m
 	}
 	var ownedRC map[string]bool
 	if userID != "" {
-		if s.client == nil {
+		ownedRC = make(map[string]bool)
+		if s.client != nil {
+			friends, ferr := s.client.FriendIDs(ctx, userID)
+			if ferr == nil {
+				for _, friend := range friends {
+					ownedRC[friend] = true
+				}
+			} else if !s.unifiedAccount.Load() {
+				return nil, ferr
+			}
+		} else if !s.unifiedAccount.Load() {
 			return nil, errors.New("rongcloud: API client not configured")
-		}
-		friends, err := s.client.FriendIDs(ctx, userID)
-		if err != nil {
-			return nil, err
-		}
-		ownedRC = make(map[string]bool, len(friends))
-		for _, friend := range friends {
-			ownedRC[friend] = true
 		}
 	}
 	insts, err := s.queries.ListActiveChannelInstallations(ctx, string(TypeRongCloud))
@@ -779,6 +778,16 @@ func (s *NodeService) LegacyNodeRecords(ctx context.Context, userID string) ([]m
 	nodes, err := s.queries.ListRongCloudNodesByWorkspace(ctx, insts[0].WorkspaceID)
 	if err != nil {
 		return nil, err
+	}
+	// 单账号后没有融云好友边：把 claimed_by_user_id 投影命中的节点也并入
+	// 归属集（旧模式两者取并集，兼容投影已写但好友边暂不可用的过渡期）。
+	if ownedRC != nil {
+		uid := strings.TrimSpace(userID)
+		for _, n := range nodes {
+			if n.ClaimedByUserID.Valid && strings.TrimSpace(n.ClaimedByUserID.String) == uid {
+				ownedRC[n.RongcloudUserID] = true
+			}
+		}
 	}
 	// The ops (运维) node for each machine powers the maintenance feature but
 	// must not surface as its own device row. Index it by machine so the
@@ -842,6 +851,8 @@ func (s *NodeService) LegacyNodeRecords(ctx context.Context, userID string) ([]m
 		record := map[string]interface{}{
 			"node_id":         n.NodeID,
 			"node_type":       aiType,
+			"agent":           aiType,
+			"machine_id":      n.MachineID,
 			"name":            aiType,
 			"rongcloud_id":    n.RongcloudUserID,
 			"binding_role":    "owner",
@@ -850,6 +861,10 @@ func (s *NodeService) LegacyNodeRecords(ctx context.Context, userID string) ([]m
 			"status":          "active",
 			"created_at":      n.CreatedAt.Time,
 			"updated_at":      n.UpdatedAt.Time,
+		}
+		if route := s.DeliveryRouteForNode(ctx, n); route.Enabled {
+			record["unified_account"] = true
+			record["im_target_id"] = route.TransportTargetID
 		}
 		// 讨论组的「显示侧」：这台 agent 能不能被我拉进讨论组。
 		//
@@ -981,7 +996,12 @@ func (s *NodeService) ListUserFriends(ctx context.Context, rongCloudUserID strin
 	}
 	friends, err := s.client.getFriends(ctx, rongCloudUserID)
 	if err != nil {
-		return nil, err
+		if !s.unifiedAccount.Load() {
+			return nil, err
+		}
+		// 单账号模式不再依赖融云好友边；好友接口失败时仍可从归属投影列出
+		// 自己名下的 agent。
+		friends = nil
 	}
 	ids := make([]string, 0, len(friends))
 	for _, f := range friends {
@@ -1023,7 +1043,128 @@ func (s *NodeService) ListUserFriends(ctx context.Context, rongCloudUserID strin
 		if blocked[f.UserID] {
 			record["groupJoinBlocked"] = true
 		}
+		// Unified-account route metadata: lets contacts route a virtual agent
+		// conversation to its owner's shared RongCloud account.
+		if s.queries != nil {
+			if node, err := s.queries.GetRongCloudNodeByRongCloudUserID(ctx, f.UserID); err == nil {
+				record["machineId"] = node.MachineID
+				record["agent"] = node.AiType.String
+				if route := s.DeliveryRouteForNode(ctx, node); route.Enabled {
+					record["unifiedAccount"] = true
+					record["imTargetId"] = route.TransportTargetID
+					if _, ok := record["ownerId"]; !ok && route.TransportTargetID != "" {
+						record["ownerId"] = route.TransportTargetID
+					}
+				}
+			}
+		}
 		list = append(list, record)
+	}
+	// 单账号模式：自有 agent 不再作为融云好友存在，直接把 claimed_by_user_id
+	// 投影到当前账号下的 agent 节点补进好友列表，供通讯录「我的智能体」分组。
+	if s.unifiedAccount.Load() {
+		if dbtx := s.claimStore(); dbtx != nil {
+			seen := make(map[string]bool, len(list))
+			for _, rec := range list {
+				if id, _ := rec["userId"].(string); id != "" {
+					seen[id] = true
+				}
+			}
+			ownerName := ""
+			_ = dbtx.QueryRow(ctx,
+				`SELECT COALESCE(NULLIF(nickname,''), NULLIF(username,''), '') FROM claw_im_users WHERE user_id = $1`,
+				rongCloudUserID).Scan(&ownerName)
+			rows, qErr := dbtx.Query(ctx, `
+				SELECT n.rongcloud_user_id, COALESCE(u.name,''), COALESCE(u.portrait_uri,''),
+				       COALESCE(n.ai_type,''), COALESCE(n.machine_id,''), COALESCE(n.node_id,'')
+				  FROM rongcloud_node n
+				  LEFT JOIN rongcloud_user u ON u.rongcloud_user_id = n.rongcloud_user_id
+				 WHERE n.claimed_by_user_id = $1
+				 ORDER BY n.created_at ASC`, rongCloudUserID)
+			if qErr == nil {
+				for rows.Next() {
+					var rcID, name, portrait, aiType, machineID, nodeID string
+					if err := rows.Scan(&rcID, &name, &portrait, &aiType, &machineID, &nodeID); err != nil {
+						continue
+					}
+					if rcID == "" || seen[rcID] || aiType == OpsAgentType {
+						continue
+					}
+					if machineID != "" && rcID == "rc_node_"+machineIdentityKey(machineID) {
+						continue // machine infrastructure node stays hidden
+					}
+					seen[rcID] = true
+					if name == "" {
+						name = rcID
+					}
+					record := map[string]interface{}{
+						"userId":         rcID,
+						"username":       rcID,
+						"nickname":       name,
+						"portraitUri":    portrait,
+						"ownerId":        rongCloudUserID,
+						"nodeId":         nodeID,
+						"machineId":      machineID,
+						"agent":          aiType,
+						"imTargetId":     rongCloudUserID,
+						"unifiedAccount": true,
+					}
+					if ownerName != "" {
+						record["ownerName"] = ownerName
+					}
+					list = append(list, record)
+				}
+				rows.Close()
+			}
+			// 其他人分享给我的智能体：审批通过后不再建「请求方↔节点虚拟账号」
+			// 融云好友边（新节点在融云侧没有独立账号），关系真相留在
+			// im_friend_request，列表在这里补出可路由的虚拟会话条目。
+			sharedRows, sharedErr := dbtx.Query(ctx, `
+				SELECT n.rongcloud_user_id, COALESCE(u.name,''), COALESCE(u.portrait_uri,''),
+				       COALESCE(n.ai_type,''), COALESCE(n.machine_id,''), COALESCE(n.node_id,''),
+				       r.to_user_id,
+				       COALESCE(NULLIF(o.nickname,''), NULLIF(o.username,''), r.to_user_id)
+				  FROM im_friend_request r
+				  JOIN rongcloud_node n ON n.rongcloud_user_id = r.device_node_id
+				  LEFT JOIN rongcloud_user u ON u.rongcloud_user_id = n.rongcloud_user_id
+				  LEFT JOIN claw_im_users o ON o.user_id = r.to_user_id
+				 WHERE r.from_user_id = $1 AND r.status = 1
+				   AND n.claimed_by_user_id = r.to_user_id
+				 ORDER BY r.decided_at ASC`, rongCloudUserID)
+			if sharedErr == nil {
+				defer sharedRows.Close()
+				for sharedRows.Next() {
+					var rcID, name, portrait, aiType, machineID, nodeID, ownerID, sharedOwnerName string
+					if err := sharedRows.Scan(&rcID, &name, &portrait, &aiType, &machineID, &nodeID, &ownerID, &sharedOwnerName); err != nil {
+						continue
+					}
+					if rcID == "" || seen[rcID] || aiType == OpsAgentType {
+						continue
+					}
+					if machineID != "" && rcID == "rc_node_"+machineIdentityKey(machineID) {
+						continue
+					}
+					seen[rcID] = true
+					if name == "" {
+						name = rcID
+					}
+					record := map[string]interface{}{
+						"userId":         rcID,
+						"username":       rcID,
+						"nickname":       name,
+						"portraitUri":    portrait,
+						"ownerId":        ownerID,
+						"ownerName":      sharedOwnerName,
+						"nodeId":         nodeID,
+						"machineId":      machineID,
+						"agent":          aiType,
+						"imTargetId":     ownerID,
+						"unifiedAccount": true,
+					}
+					list = append(list, record)
+				}
+			}
+		}
 	}
 	return list, nil
 }
@@ -1814,6 +1955,9 @@ type MachineAgentCredential struct {
 	// UnifiedAccount 为真时 RongCloudUser/Token 是用户共享账号，进程需按
 	// 消息 envelope 过滤 machineId/agent。
 	UnifiedAccount bool `json:"unifiedAccount,omitempty"`
+	// AgentTargetID 是该 agent 虚拟节点自己的融云 id。单账号模式下它不再
+	// 用于登录，但客户端仍以它作为会话身份，需要随 envelope/帧带给前端。
+	AgentTargetID string `json:"agentTargetId,omitempty"`
 }
 
 // BindAgents materialises the user's check-box selection: every selected
@@ -1891,6 +2035,74 @@ func (s *NodeService) BindAgentsByDeviceCredential(ctx context.Context, machineN
 	// relation is created here (the ops agent is bound this way anyway) and
 	// there is nothing to conflict with while ownerRongCloudID is empty.
 	return s.bindAgentsToMachine(ctx, machineNode, agents, "", true)
+}
+
+// PreinstallVirtualAgentByDeviceCredential 让已配对设备用机器 device credential
+// 幂等地把一个「虚拟 agent」（如 superwagie：GUI 应用，没有可探测的 CLI）绑定到
+// 本机机器节点，并把它加进设备拥有者（claimed_by_user_id）的好友列表、发一条
+// 欢迎私聊 —— 这样它会出现在 C 端 /app 的会话列表里，用户点开即可对话。
+//
+// 与 BindAgentsByDeviceCredential 的区别：后者是 supervisor 为内置 ops 自动绑定
+// 用的，传空 owner、不建好友边（节点不在任何人的会话列表里）。预装需要「可见」，
+// 因此这里从机器节点反查 owner 并建边。整条链路幂等，重复调用只会复用同一节点。
+// owner 为空或建边/发消息失败都不阻断绑定本身（best-effort）。
+func (s *NodeService) PreinstallVirtualAgentByDeviceCredential(ctx context.Context, machineNodeIDText, credentialID, secret, agent string) ([]BoundAgentResult, error) {
+	if s.queries == nil {
+		return nil, errors.New("rongcloud: database not configured")
+	}
+	agent = strings.TrimSpace(agent)
+	if agent == "" {
+		return nil, errors.New("rongcloud: empty agent")
+	}
+	machineNode, err := s.queries.GetRongCloudNodeByNodeID(ctx, machineNodeIDText)
+	if err != nil {
+		return nil, fmt.Errorf("rongcloud: get machine node: %w", err)
+	}
+	machineDevice, err := s.queries.GetRongCloudDeviceByNodeAndCredential(ctx, db.GetRongCloudDeviceByNodeAndCredentialParams{
+		NodeID:       machineNode.ID,
+		CredentialID: pgtype.Text{String: credentialID, Valid: credentialID != ""},
+	})
+	if err != nil {
+		return nil, ErrInvalidDeviceCredential
+	}
+	if !machineDevice.CredentialSecretEncrypted.Valid || s.box == nil {
+		return nil, ErrInvalidDeviceCredential
+	}
+	sealed, err := base64.StdEncoding.DecodeString(machineDevice.CredentialSecretEncrypted.String)
+	if err != nil {
+		return nil, ErrInvalidDeviceCredential
+	}
+	plain, err := s.box.Open(sealed)
+	if err != nil || !hmac.Equal([]byte(plain), []byte(secret)) {
+		return nil, ErrInvalidDeviceCredential
+	}
+
+	owner := strings.TrimSpace(machineNode.ClaimedByUserID.String)
+	results, err := s.bindAgentsToMachine(ctx, machineNode, []string{agent}, owner, true)
+	if err != nil {
+		return nil, err
+	}
+	// 好友边由 bindAgentsToMachine 在 owner 非空时自动建好（setNodeOwner）。
+	// 这里只补一条欢迎私聊，让会话立即出现在拥有者的 C 端列表里。发消息是
+	// best-effort：节点与凭据已落库，设备端照样能连上；发件人用 agent 自己的
+	// 融云账号，消息才会落进「用户 ↔ 该 agent」那条会话（见 notifyNodeRebound）。
+	if owner != "" && len(results) > 0 && s.client != nil {
+		nodeRCID := agentNodeRCUserID(agent, machineIDOf(machineNode))
+		text := fmt.Sprintf("你好，我是 %s。已预装完成，直接发消息就能开始对话。", DefaultAgentNodeName(agent))
+		if _, msgErr := s.client.sendPrivateMessage(ctx, nodeRCID, owner, objectNameText, encodeTextContent(text)); msgErr != nil {
+			s.log().Warn("rongcloud: virtual agent welcome message failed", "node_rc", nodeRCID, "error", msgErr)
+		}
+	}
+	return results, nil
+}
+
+// machineIDOf 返回机器节点的稳定机器标识：优先 machine_id 列，旧数据回退到
+// rongcloud_user_id 去掉 rc_node_ 前缀（与 bindAgentsToMachine 的口径一致）。
+func machineIDOf(machineNode db.RongcloudNode) string {
+	if machineNode.MachineID != "" {
+		return machineNode.MachineID
+	}
+	return strings.TrimPrefix(machineNode.RongcloudUserID, "rc_node_")
 }
 
 // bindAgentsToMachine resolves the machine identity and materialises one
@@ -2337,7 +2549,7 @@ func (s *NodeService) ensureAgentNodeWithRC(ctx context.Context, machineNode db.
 		name = OpsNodeDisplayName(rcUserID)
 	}
 	portrait := DefaultAgentNodePortrait(agent)
-	// 单账号模式：agent 不再各自注册融云用户（每个都会占用一个融云名额），
+	// 单账号模式：不再为每个 agent 单独注册融云账号（会占融云用户名额），
 	// 只落本地节点行用于设备管理 / 权限 / 路由标识；IM 连接统一用用户账号。
 	token := ""
 	var err error
@@ -2577,9 +2789,8 @@ func (s *NodeService) MachineAgentCredentials(ctx context.Context, machineNodeID
 			chosenOpsRC = chosen.RongcloudUserID
 		}
 	}
-	// 单账号模式：解析认领用户的共享凭据。拿得到就给所有 agent 下发同一个
-	// 账号；拿不到（未认领/用户无 token）时退回每个 agent 独立账号，保证
-	// 老设备与老会话继续可用。
+	// 单账号模式：所有 agent/ops 复用认领用户的同一个融云账号，不再各自登录
+	// 独立账号。取不到共享凭据（未认领/用户无 token）时退回按 agent 独立账号。
 	sharedUserID, sharedToken, hasShared := "", "", false
 	if s.unifiedAccount.Load() {
 		sharedUserID, sharedToken, hasShared = s.sharedUserToken(ctx, machineNode)
@@ -2641,6 +2852,7 @@ func (s *NodeService) MachineAgentCredentials(ctx context.Context, machineNodeID
 			Agent:         n.AiType.String,
 			NodeID:        n.NodeID,
 			RongCloudUser: n.RongcloudUserID,
+			AgentTargetID: n.RongcloudUserID,
 			Token:         string(token),
 			CredentialID:  device.CredentialID.String,
 			DeviceSecret:  string(deviceSecret),

@@ -27,10 +27,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -111,6 +113,36 @@ var (
 func clawAppUserID(appID, externalUserID string) string {
 	sum := sha256.Sum256([]byte(appID + "\x00" + externalUserID))
 	return "app_" + appID + "_" + hex.EncodeToString(sum[:])[:16]
+}
+
+// clawUserGenerationSuffixRe 匹配代次后缀 _rN。首代 userId 是确定性派生值；
+// 账号被管理员删除（融云侧同时注销）后，重新登录必须换发 _r2、_r3… 新 id，
+// 因为已注销的融云 userId 无法再次 getToken（1002 user is logout.）。
+var clawUserGenerationSuffixRe = regexp.MustCompile(`^(.*)_r(\d+)$`)
+
+// nextClawAppUserID 为同一外部身份生成下一代本地 user_id（=新的融云 userId）。
+func (h *Handler) nextClawAppUserID(ctx context.Context, from string) (string, error) {
+	base, next := from, 2
+	if m := clawUserGenerationSuffixRe.FindStringSubmatch(from); m != nil {
+		base = m[1]
+		if n, err := strconv.Atoi(m[2]); err == nil {
+			next = n + 1
+		}
+	}
+	for n := next; n < 1000; n++ {
+		candidate := fmt.Sprintf("%s_r%d", base, n)
+		var used bool
+		if err := h.DB.QueryRow(ctx,
+			`SELECT EXISTS(SELECT 1 FROM claw_im_users WHERE user_id = $1)
+			     OR EXISTS(SELECT 1 FROM claw_app_identities WHERE claw_user_id = $1)`,
+			candidate).Scan(&used); err != nil {
+			return "", err
+		}
+		if !used {
+			return candidate, nil
+		}
+	}
+	return "", fmt.Errorf("claw: exhausted user id generations for %s", from)
 }
 
 // ClawAppInitSession POST /api/claw/app/session/init
@@ -257,7 +289,56 @@ func (h *Handler) ClawAppWebLoginTicket(w http.ResponseWriter, r *http.Request) 
 
 // clawAppEnsureUser 幂等建号/取号。
 func (h *Handler) clawAppEnsureUser(ctx context.Context, appID, externalUserID, displayName, avatarURL string) (clawAppUser, error) {
+	// 1. 先只查身份映射（不 JOIN）：账号行可能被管理员删除过，但映射还在，
+	//    可据此判断「这不是首次建号」并换发下一代 userId（旧 id 在融云侧已注销，
+	//    不能复用）。
+	var mappedUserID string
+	mapErr := h.DB.QueryRow(ctx,
+		`SELECT claw_user_id FROM claw_app_identities WHERE app_id = $1 AND external_user_id = $2`,
+		appID, externalUserID,
+	).Scan(&mappedUserID)
+
 	userID := clawAppUserID(appID, externalUserID)
+	if mapErr == nil {
+		var existing clawAppUser
+		err := h.DB.QueryRow(ctx,
+			`SELECT user_id, username, COALESCE(nickname,''), COALESCE(portrait_uri,''), status, COALESCE(rongcloud_token,'')
+			   FROM claw_im_users WHERE user_id = $1`, mappedUserID,
+		).Scan(&existing.UserID, &existing.Username, &existing.Nickname, &existing.PortraitURI,
+			&existing.Status, &existing.RCToken)
+		if err == nil {
+			if displayName != "" && displayName != existing.Nickname {
+				if _, uErr := h.DB.Exec(ctx,
+					"UPDATE claw_im_users SET nickname=$1, updated_at=now() WHERE user_id=$2",
+					displayName, existing.UserID); uErr == nil {
+					existing.Nickname = displayName
+				} else {
+					slog.Warn("claw: app user rename failed", "userId", existing.UserID, "error", uErr)
+				}
+			}
+			if avatarURL != "" && avatarURL != existing.PortraitURI {
+				if _, uErr := h.DB.Exec(ctx,
+					"UPDATE claw_im_users SET portrait_uri=$1, updated_at=now() WHERE user_id=$2",
+					avatarURL, existing.UserID); uErr == nil {
+					existing.PortraitURI = avatarURL
+				}
+			}
+			return existing, nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return clawAppUser{}, err
+		}
+		// 映射仍在、账号行已不在 = 被管理员删除了。旧 userId 的融云账号已
+		// 随之注销，必须换发下一代 userId，而不是用确定性派生值重建同一个 id。
+		nextID, gErr := h.nextClawAppUserID(ctx, mappedUserID)
+		if gErr != nil {
+			return clawAppUser{}, gErr
+		}
+		userID = nextID
+	} else if !errors.Is(mapErr, pgx.ErrNoRows) {
+		return clawAppUser{}, mapErr
+	}
+
 	portrait := avatarURL
 	if portrait == "" {
 		portrait = h.clawDefaultPortraitForNewUser()
@@ -265,42 +346,15 @@ func (h *Handler) clawAppEnsureUser(ctx context.Context, appID, externalUserID, 
 	nickname := displayName
 	if nickname == "" {
 		// 没有显示名时给一个稳定可读的兜底（不是随机串，用户重复 init 看到的
-		// 名字要一致）。
-		nickname = "犇马用户" + strings.ToUpper(userID[len(userID)-4:])
-	}
-
-	// 1. 先按映射表取（常规路径：账号已存在，这里只更新显示名）。
-	var existing clawAppUser
-	err := h.DB.QueryRow(ctx,
-		`SELECT u.user_id, u.username, COALESCE(u.nickname,''), COALESCE(u.portrait_uri,''),
-		        u.status, COALESCE(u.rongcloud_token,'')
-		   FROM claw_app_identities i
-		   JOIN claw_im_users u ON u.user_id = i.claw_user_id
-		  WHERE i.app_id = $1 AND i.external_user_id = $2`,
-		appID, externalUserID,
-	).Scan(&existing.UserID, &existing.Username, &existing.Nickname, &existing.PortraitURI,
-		&existing.Status, &existing.RCToken)
-	if err == nil {
-		if displayName != "" && displayName != existing.Nickname {
-			if _, uErr := h.DB.Exec(ctx,
-				"UPDATE claw_im_users SET nickname=$1, updated_at=now() WHERE user_id=$2",
-				displayName, existing.UserID); uErr == nil {
-				existing.Nickname = displayName
-			} else {
-				slog.Warn("claw: app user rename failed", "userId", existing.UserID, "error", uErr)
-			}
+		// 名字要一致）。代次后缀 _rN 不参与尾巴，保持与首代相同的可读形态。
+		tail := userID
+		if m := clawUserGenerationSuffixRe.FindStringSubmatch(tail); m != nil {
+			tail = m[1]
 		}
-		if avatarURL != "" && avatarURL != existing.PortraitURI {
-			if _, uErr := h.DB.Exec(ctx,
-				"UPDATE claw_im_users SET portrait_uri=$1, updated_at=now() WHERE user_id=$2",
-				avatarURL, existing.UserID); uErr == nil {
-				existing.PortraitURI = avatarURL
-			}
+		if len(tail) > 4 {
+			tail = tail[len(tail)-4:]
 		}
-		return existing, nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return clawAppUser{}, err
+		nickname = "犇马用户" + strings.ToUpper(tail)
 	}
 
 	// 2. 建号。user_id 是确定性的，并发 init 会撞主键 —— ON CONFLICT DO NOTHING
@@ -309,7 +363,7 @@ func (h *Handler) clawAppEnsureUser(ctx context.Context, appID, externalUserID, 
 	if _, err := rand.Read(password); err != nil {
 		return clawAppUser{}, err
 	}
-	_, err = h.DB.Exec(ctx,
+	_, err := h.DB.Exec(ctx,
 		`INSERT INTO claw_im_users
 		   (user_id, username, nickname, portrait_uri, password_hash, status, created_at, updated_at)
 		 VALUES ($1, $2, $3, $4, $5, 'active', now(), now())
@@ -344,6 +398,81 @@ func (h *Handler) clawAppEnsureUser(ctx context.Context, appID, externalUserID, 
 	}
 	out.IsNew = true
 	return out, nil
+}
+
+// rotateClawUserAfterDeactivatedIM 在融云侧旧 userId 已被注销时（getToken 返回
+// 1002 "user is logout."），为同一外部身份换发下一代本地 user_id（=新融云账号），
+// 并把账号行、身份映射与依赖行一起迁到新 id。旧 id 在融云侧不可恢复，继续
+// 复用只会永远卡在「登录成功，但获取IM Token失败」。
+func (h *Handler) rotateClawUserAfterDeactivatedIM(ctx context.Context, old clawAppUser) (clawAppUser, error) {
+	newID, err := h.nextClawAppUserID(ctx, old.UserID)
+	if err != nil {
+		return clawAppUser{}, err
+	}
+	if h.TxStarter == nil {
+		return clawAppUser{}, errors.New("claw: transaction starter unavailable")
+	}
+	tx, err := h.TxStarter.Begin(ctx)
+	if err != nil {
+		return clawAppUser{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	type renameStmt struct {
+		query string
+		args  []interface{}
+	}
+	stmts := []renameStmt{
+		{
+			`INSERT INTO claw_im_users
+			   (user_id, username, nickname, portrait_uri, email, phone, signature, gender, birthday, password_hash, status, created_at, updated_at, plan_id, wechat_openid)
+			 SELECT $1, $1, nickname, portrait_uri, email, phone, signature, gender, birthday, password_hash, status, now(), now(), plan_id, wechat_openid
+			   FROM claw_im_users WHERE user_id = $2`,
+			[]interface{}{newID, old.UserID},
+		},
+		{`UPDATE claw_app_identities SET claw_user_id = $1, updated_at = now() WHERE claw_user_id = $2`, []interface{}{newID, old.UserID}},
+	}
+	// 其余表按环境可能存在差异（如旧 schema 没有 unihub 表），只在表存在时迁移，
+	// 避免一条可选表缺失把整个换发事务打挂。
+	optional := []renameStmt{
+		{`UPDATE claw_unihub_sessions SET claw_user_id = $1 WHERE claw_user_id = $2`, []interface{}{newID, old.UserID}},
+		{`UPDATE claw_unihub_account_tokens SET claw_user_id = $1 WHERE claw_user_id = $2`, []interface{}{newID, old.UserID}},
+		{`UPDATE claw_im_user_quota SET user_id = $1 WHERE user_id = $2`, []interface{}{newID, old.UserID}},
+		{`UPDATE claw_lobster SET user_id = $1 WHERE user_id = $2`, []interface{}{newID, old.UserID}},
+		{`UPDATE rongcloud_node SET claimed_by_user_id = $1 WHERE claimed_by_user_id = $2`, []interface{}{newID, old.UserID}},
+		{`UPDATE im_contact_remark SET owner_user_id = $1 WHERE owner_user_id = $2`, []interface{}{newID, old.UserID}},
+		{`UPDATE im_friend_request SET from_user_id = $1 WHERE from_user_id = $2`, []interface{}{newID, old.UserID}},
+		{`UPDATE im_friend_request SET to_user_id = $1 WHERE to_user_id = $2`, []interface{}{newID, old.UserID}},
+		{`UPDATE im_web_login_sessions SET user_id = $1 WHERE user_id = $2`, []interface{}{newID, old.UserID}},
+	}
+	tableForStmt := func(query string) string {
+		fields := strings.Fields(query)
+		if len(fields) >= 2 {
+			return fields[1]
+		}
+		return ""
+	}
+	for _, st := range optional {
+		var found string
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(to_regclass($1)::text, '')`, tableForStmt(st.query)).Scan(&found); err != nil || found == "" {
+			continue
+		}
+		stmts = append(stmts, st)
+	}
+	stmts = append(stmts, renameStmt{`DELETE FROM claw_im_users WHERE user_id = $1`, []interface{}{old.UserID}})
+	for _, st := range stmts {
+		if _, err := tx.Exec(ctx, st.query, st.args...); err != nil {
+			return clawAppUser{}, fmt.Errorf("claw: rotate user id %s -> %s: %w", old.UserID, newID, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return clawAppUser{}, err
+	}
+	rotated := old
+	rotated.UserID = newID
+	rotated.Username = newID
+	rotated.RCToken = ""
+	return rotated, nil
 }
 
 // clawAppMintToken 复用库内存量 token（与登录同一策略，见 clawResolveLoginToken）；

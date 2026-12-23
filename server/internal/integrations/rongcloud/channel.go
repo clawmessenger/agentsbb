@@ -24,6 +24,10 @@ type rongcloudChannel struct {
 	cancel  context.CancelFunc
 	// commands 用于丢弃融云重投的命令回调（见 command_dispatch.go）。
 	commands commandDedup
+	// chatroomInterject 让聊天室真人文本消息在有活跃 v3 讨论时自动落成插话，
+	// 兜住前端状态滞后导致发言退化成普通群消息、agent 读不到的窗口。
+	// 由 registration 在 discussionRuntime 装配完成后注入，nil 表示不启用。
+	chatroomInterject chatroomInterjectHook
 }
 
 func (c *rongcloudChannel) Type() channel.Type {
@@ -175,6 +179,23 @@ func (c *rongcloudChannel) handleWebhook(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		w.WriteHeader(http.StatusOK)
 		return
+	}
+
+	// 聊天室真人文本消息兜底插话（见 discussion_chatroom_interject.go 文件头）。
+	// 必须异步 + WithoutCancel：落事件要走 DB 与广播，同步做会拖慢融云回调，
+	// 而 r.Context() 在 ACK 后即取消，直接用会让注入半途失败。幂等键是 msgUID，
+	// 与前端 submitInterjection 同键，重复回调天然去重。
+	if c.chatroomInterject != nil && inbound.Source.ChatType == channel.ChatTypeGroup && inbound.Type == channel.MsgTypeText {
+		// 取值顺序与 normalizeInbound 的 recvID 完全一致。
+		chatroomID := msg.ToUserID
+		if chatroomID == "" {
+			chatroomID = msg.TargetID
+		}
+		go func() {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 15*time.Second)
+			defer cancel()
+			c.chatroomInterject(ctx, chatroomID, msg.FromUserID, msgID, inbound.Text)
+		}()
 	}
 
 	if err := c.handler(r.Context(), inbound); err != nil {

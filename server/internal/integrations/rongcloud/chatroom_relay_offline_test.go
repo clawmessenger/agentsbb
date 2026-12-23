@@ -2,6 +2,7 @@ package rongcloud
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,104 @@ import (
 	"testing"
 	"time"
 )
+
+// TestRelayHub_UnifiedAccountDispatchesViaSharedPresence 覆盖单账号群聊：
+// 成员表是虚拟 agent id，但真实连接在共享账号上。在线判定必须查共享账号，
+// 派发也必须落到共享账号并携带 machineId/agent 路由字段。
+func TestRelayHub_UnifiedAccountDispatchesViaSharedPresence(t *testing.T) {
+	rec, client := newPresenceRelay(t, map[string]bool{
+		"shared_user":      true,
+		"codex_2703355371": false,
+		"qwen_2703355371":  false,
+	})
+	hub := newPresenceHub(client)
+	hub.rt.routeFor = func(_ context.Context, rcID string) DeliveryRoute {
+		switch rcID {
+		case "codex_2703355371":
+			return DeliveryRoute{
+				Enabled: true, VirtualTargetID: rcID,
+				MachineID: "2703355371", Agent: "codex",
+				TransportTargetID: "shared_user",
+			}
+		case "qwen_2703355371":
+			return DeliveryRoute{
+				Enabled: true, VirtualTargetID: rcID,
+				MachineID: "2703355371", Agent: "qwen",
+				TransportTargetID: "shared_user",
+			}
+		default:
+			return DeliveryRoute{VirtualTargetID: rcID, TransportTargetID: rcID}
+		}
+	}
+	members := []relayMember{
+		{rcID: "codex_2703355371", roleName: "codex", order: 0},
+		{rcID: "qwen_2703355371", roleName: "qwen", order: 1},
+	}
+	if !hub.Start(context.Background(), "room-shared", members, "大家好", "", "", 0) {
+		t.Fatal("start should succeed")
+	}
+	var reqCodex string
+	waitUntil(t, "codex dispatched via shared account", func() bool {
+		s := relaySessionState(hub, "room-shared")
+		if s == nil || s.senderRCID != "codex_2703355371" || s.requestID == "" {
+			return false
+		}
+		reqCodex = s.requestID
+		return true
+	})
+	probes, privates, chatroom := rec.snapshot()
+	for _, probe := range probes {
+		if strings.HasPrefix(probe, "codex_") || strings.HasPrefix(probe, "qwen_") {
+			t.Fatalf("must not probe unregistered virtual id, probes=%v", probes)
+		}
+	}
+	if texts := broadcastTexts(t, chatroom); containsText(texts, "不在线") {
+		t.Fatalf("shared account is online, no offline placeholder expected: %v", texts)
+	}
+	if len(privates) != 1 || privates[0]["toUserId"] != "shared_user" {
+		t.Fatalf("first dispatch must go to shared_user, privates=%v", privates)
+	}
+	var first map[string]interface{}
+	if err := json.Unmarshal([]byte(privates[0]["content"]), &first); err != nil {
+		t.Fatalf("decode command: %v", err)
+	}
+	if first["machineId"] != "2703355371" || first["agent"] != "codex" ||
+		first["agentTargetId"] != "codex_2703355371" {
+		t.Fatalf("route fields missing on dispatch: %v", first)
+	}
+	if !hub.AcceptResponse(context.Background(), "shared_user", reqCodex, "codex-answer", false, "") {
+		t.Fatal("reply from shared account should be accepted for codex turn")
+	}
+	var reqQwen string
+	waitUntil(t, "qwen dispatched via shared account", func() bool {
+		s := relaySessionState(hub, "room-shared")
+		if s == nil || s.senderRCID != "qwen_2703355371" || s.requestID == "" {
+			return false
+		}
+		reqQwen = s.requestID
+		return true
+	})
+	if !hub.AcceptResponse(context.Background(), "shared_user", reqQwen, "qwen-answer", false, "") {
+		t.Fatal("reply from shared account should be accepted for qwen turn")
+	}
+	waitUntil(t, "session cleanup", func() bool {
+		return relaySessionState(hub, "room-shared") == nil
+	})
+	_, privates, chatroom = rec.snapshot()
+	if len(privates) != 2 {
+		t.Fatalf("both members should be dispatched, got %d", len(privates))
+	}
+	var second map[string]interface{}
+	if err := json.Unmarshal([]byte(privates[1]["content"]), &second); err != nil {
+		t.Fatalf("decode second command: %v", err)
+	}
+	if second["machineId"] != "2703355371" || second["agent"] != "qwen" {
+		t.Fatalf("second dispatch route fields wrong: %v", second)
+	}
+	if texts := broadcastTexts(t, chatroom); !containsText(texts, "codex-answer") || !containsText(texts, "qwen-answer") {
+		t.Fatalf("replies missing from chatroom broadcasts: %v", texts)
+	}
+}
 
 // 本文件覆盖「离线闸门」：relay 在派发前确认成员此刻连着融云，离线的直接占位
 // 跳过，不再干等一整轮超时（relayTurnTimeoutFloor = 10 分钟）。

@@ -1068,6 +1068,9 @@ func TestClawAdminListUsersIncludesOpsAccounts(t *testing.T) {
 		return &convStubRow{values: []any{2}}
 	}
 	fake.query = func(sql string, _ []any) (pgx.Rows, error) {
+		if strings.Contains(sql, "FROM rongcloud_node ORDER BY created_at DESC") {
+			return &convStubRows{}, nil
+		}
 		if !strings.Contains(sql, "UNION ALL") || !strings.Contains(sql, "FROM rongcloud_node n") {
 			panic("unexpected Query: " + sql)
 		}

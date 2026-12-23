@@ -26,7 +26,13 @@ type DiscussionService struct {
 	registry    *DiscussionRegistry
 	bridge      *DiscussionBridge
 	hostPersona HostPersonaLoader
+	routeFor    func(ctx context.Context, rcID string) DeliveryRoute
 	logger      *slog.Logger
+}
+
+// SetRouteResolver wires unified-account delivery routing after construction.
+func (s *DiscussionService) SetRouteResolver(fn func(ctx context.Context, rcID string) DeliveryRoute) {
+	s.routeFor = fn
 }
 
 func NewDiscussionService(queries *db.Queries, client *rongcloudAPIClient, registry *DiscussionRegistry, bridge *DiscussionBridge, hostPersona HostPersonaLoader, logger *slog.Logger) *DiscussionService {
@@ -131,6 +137,7 @@ func (s *DiscussionService) StartDiscussion(ctx context.Context, chatroomID pgty
 		chatroomID, chatroom.WorkspaceID,
 		state, s.client, eventStore, streamAssembler, s.bridge, s.logger,
 	)
+	coordinator.routeFor = s.routeFor
 	s.registry.Put(chatroomID, coordinator)
 
 	maxRounds := int(chatroom.MaxRounds)

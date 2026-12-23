@@ -38,6 +38,9 @@ type discussionRuntime struct {
 	systemHostLoader func(ctx context.Context) (DiscussionSystemHostConfig, bool, error)
 	// systemNodeID 是融云侧系统账号（发件人），在 channel 装配时绑定。
 	systemNodeID string
+	// routeFor resolves unified-account delivery targets (shared user account
+	// + machineId/agent envelope) for node-addressed private commands.
+	routeFor func(ctx context.Context, rcID string) DeliveryRoute
 	// roundtable 承载 createRoundtable 的五阶段幂等状态机（P5）。
 	roundtable *roundtableCreationService
 	// nodeRequests 是发给设备端的推荐请求 broker（recommendRoles 用）。
@@ -1071,8 +1074,35 @@ func (rt *discussionRuntime) sendPrivateJSON(ctx context.Context, toUserID strin
 	if systemNodeID == "" {
 		return errors.New("system node id not bound")
 	}
-	_, err := rt.client.sendPrivateMessage(ctx, systemNodeID, toUserID, objectNameCommand, string(content))
+	target := toUserID
+	payload := content
+	if rt.routeFor != nil {
+		route := rt.routeFor(ctx, toUserID)
+		if route.Enabled {
+			if route.TransportTargetID != "" {
+				target = route.TransportTargetID
+			}
+			payload = InjectCommandRoute(content, route)
+		}
+	}
+	_, err := rt.client.sendPrivateMessage(ctx, systemNodeID, target, objectNameCommand, string(payload))
 	return err
+}
+
+// senderMatchesVirtual reports whether an inbound RongCloud sender id belongs
+// to the given virtual node. In unified-account mode every agent replies from
+// the owner's shared RongCloud account, so a direct string match is no longer
+// enough; request ids still pin the answer to one turn, this check only keeps
+// unrelated accounts out.
+func (rt *discussionRuntime) senderMatchesVirtual(ctx context.Context, senderID, virtualRCID string) bool {
+	if senderID == "" || virtualRCID == "" || senderID == virtualRCID {
+		return true
+	}
+	if rt == nil || rt.routeFor == nil {
+		return false
+	}
+	route := rt.routeFor(ctx, virtualRCID)
+	return route.Enabled && route.TransportTargetID != "" && route.TransportTargetID == senderID
 }
 
 func boolValue(v interface{}) bool {

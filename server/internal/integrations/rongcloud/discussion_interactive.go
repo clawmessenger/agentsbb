@@ -2006,11 +2006,12 @@ func (rt *discussionRuntime) interactiveAcceptTurn(ctx context.Context, senderID
 	if err := json.Unmarshal(cmd.Payload, &task); err != nil {
 		return true
 	}
-	if task.TargetID != "" && senderID != "" && task.TargetID != senderID {
+	if task.TargetID != "" && senderID != "" && task.TargetID != senderID && !rt.senderMatchesVirtual(ctx, senderID, task.TargetID) {
 		rt.logger.Warn("discussion: turn answer from unexpected node",
 			"discussionId", d.DiscussionID, "expected", task.TargetID, "got", senderID)
 		return true
 	}
+
 	if _, err := rt.queries.SettleRongCloudDiscussionCommand(ctx, db.SettleRongCloudDiscussionCommandParams{
 		State: "acknowledged", CommandID: requestID,
 	}); err != nil {

@@ -32,10 +32,11 @@ import (
 type NodeRequestBroker struct {
 	logger *slog.Logger
 
-	mu      sync.Mutex
-	send    NodeRequestSender
-	pending map[string]*pendingNodeRequest
-	now     func() time.Time
+	mu       sync.Mutex
+	send     NodeRequestSender
+	routeFor func(ctx context.Context, rcID string) DeliveryRoute
+	pending  map[string]*pendingNodeRequest
+	now      func() time.Time
 }
 
 // NodeRequestSender posts a `command` message to one node's RongCloud user id,
@@ -142,6 +143,10 @@ type pendingNodeRequest struct {
 	maxRoles  int
 
 	targetAIUserID string
+	// expectedSenderID is the RongCloud account id the answer must come from.
+	// In unified-account mode this is the owner's shared user id, not the
+	// virtual agent RongCloud id.
+	expectedSenderID string
 	// sentAt / deviceElapsedMs 只用于观测：把「服务端等了多久」拆成「设备跑了
 	// 多久」与「链路占用了其余时间」。过去成功路径一行日志都没有，只能靠猜。
 	sentAt          time.Time
@@ -180,6 +185,23 @@ func (b *NodeRequestBroker) BindSender(send NodeRequestSender) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.send = send
+}
+
+// BindRouteResolver lets the broker validate replies from the shared user
+// account that hosts a virtual agent node in unified-account mode.
+func (b *NodeRequestBroker) BindRouteResolver(fn func(ctx context.Context, rcID string) DeliveryRoute) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.routeFor = fn
+}
+
+func (b *NodeRequestBroker) expectedSenderFor(ctx context.Context, targetAIUserID string) string {
+	if b.routeFor != nil {
+		if route := b.routeFor(ctx, targetAIUserID); route.Enabled && route.TransportTargetID != "" {
+			return route.TransportTargetID
+		}
+	}
+	return targetAIUserID
 }
 
 // StartRecommendation records a pending request and sends it. Returns the
@@ -247,15 +269,16 @@ func (b *NodeRequestBroker) StartRecommendation(ctx context.Context, host NodeRe
 	}
 	send := b.send
 	record := &pendingNodeRequest{
-		requestID:      requestID,
-		kind:           recommendRolesAction,
-		host:           host,
-		maxRoles:       maxRoles,
-		targetAIUserID: host.AIUserID,
-		sentAt:         b.now(),
-		expiresAt:      b.now().Add(timeout),
-		done:           make(chan struct{}),
-		status:         "pending",
+		requestID:        requestID,
+		kind:             recommendRolesAction,
+		host:             host,
+		maxRoles:         maxRoles,
+		targetAIUserID:   host.AIUserID,
+		expectedSenderID: b.expectedSenderFor(ctx, host.AIUserID),
+		sentAt:           b.now(),
+		expiresAt:        b.now().Add(timeout),
+		done:             make(chan struct{}),
+		status:           "pending",
 	}
 	b.pending[requestID] = record
 	b.mu.Unlock()
@@ -375,14 +398,15 @@ func (b *NodeRequestBroker) StartTitle(ctx context.Context, host NodeRequestHost
 	}
 	send := b.send
 	b.pending[requestID] = &pendingNodeRequest{
-		requestID:      requestID,
-		kind:           titleAction,
-		host:           host,
-		targetAIUserID: host.AIUserID,
-		sentAt:         b.now(),
-		expiresAt:      b.now().Add(timeout),
-		done:           make(chan struct{}),
-		status:         "pending",
+		requestID:        requestID,
+		kind:             titleAction,
+		host:             host,
+		targetAIUserID:   host.AIUserID,
+		expectedSenderID: b.expectedSenderFor(ctx, host.AIUserID),
+		sentAt:           b.now(),
+		expiresAt:        b.now().Add(timeout),
+		done:             make(chan struct{}),
+		status:           "pending",
 	}
 	b.mu.Unlock()
 
@@ -586,13 +610,14 @@ func (b *NodeRequestBroker) StartModelCatalog(
 	}
 	send := b.send
 	b.pending[requestID] = &pendingNodeRequest{
-		requestID:      requestID,
-		kind:           catalogRequestMsgType,
-		host:           host,
-		targetAIUserID: host.AIUserID,
-		expiresAt:      b.now().Add(timeout),
-		done:           make(chan struct{}),
-		status:         "pending",
+		requestID:        requestID,
+		kind:             catalogRequestMsgType,
+		host:             host,
+		targetAIUserID:   host.AIUserID,
+		expectedSenderID: b.expectedSenderFor(ctx, host.AIUserID),
+		expiresAt:        b.now().Add(timeout),
+		done:             make(chan struct{}),
+		status:           "pending",
 	}
 	b.mu.Unlock()
 
@@ -702,9 +727,13 @@ func (b *NodeRequestBroker) AcceptCatalogResponse(senderID, content string) bool
 	if status != "pending" {
 		return true
 	}
-	if record.targetAIUserID != senderID {
+	expectedSender := record.expectedSenderID
+	if expectedSender == "" {
+		expectedSender = record.targetAIUserID
+	}
+	if expectedSender != senderID {
 		b.logger.Warn("model catalog: answer from unexpected node",
-			"request_id", requestID, "expected", record.targetAIUserID, "got", senderID)
+			"request_id", requestID, "expected", expectedSender, "got", senderID)
 		return true
 	}
 	if b.now().After(record.expiresAt) {
@@ -918,9 +947,13 @@ func (b *NodeRequestBroker) AcceptResponse(senderID, content string) bool {
 	if status != "pending" {
 		return true
 	}
-	if record.targetAIUserID != senderID {
+	expectedSender := record.expectedSenderID
+	if expectedSender == "" {
+		expectedSender = record.targetAIUserID
+	}
+	if expectedSender != senderID {
 		b.logger.Warn("role recommendation: answer from unexpected node",
-			"request_id", result.RequestID, "expected", record.targetAIUserID, "got", senderID)
+			"request_id", result.RequestID, "expected", expectedSender, "got", senderID)
 		return true
 	}
 	if b.now().After(record.expiresAt) {

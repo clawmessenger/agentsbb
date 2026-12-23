@@ -96,13 +96,18 @@ func (s *NodeService) NodeClaimants(ctx context.Context, imUserIDs []string) (ma
 // An empty owner or node id is never an ownership, and a missing edge is a
 // plain false, not an error: RongCloud simply doesn't have it.
 func (s *NodeService) NodeOwnedBy(ctx context.Context, ownerRCUserID string, node db.RongcloudNode) (bool, error) {
-	if s.client == nil {
-		return false, errors.New("rongcloud: API client not configured")
-	}
 	owner := strings.TrimSpace(ownerRCUserID)
 	target := strings.TrimSpace(node.RongcloudUserID)
 	if owner == "" || target == "" {
 		return false, nil
+	}
+	// 单账号模式下不再有好友边，归属以库内 claimed_by_user_id 投影为准；
+	// 旧模式两者任一命中都算拥有者（兼容迁移中残留投影为空的老数据）。
+	if node.ClaimedByUserID.Valid && strings.TrimSpace(node.ClaimedByUserID.String) == owner {
+		return true, nil
+	}
+	if s.client == nil {
+		return false, errors.New("rongcloud: API client not configured")
 	}
 	friends, err := s.client.FriendIDs(ctx, owner)
 	if err != nil {
@@ -292,6 +297,61 @@ func friendEdgeNodeOwner(queries *db.Queries, client *rongcloudAPIClient, logger
 			if err != nil {
 				// 好友里混着安装账号/真人 claw 用户：查不到节点行属正常，
 				// 单个失败只跳过，不让整个归属列表失败。
+				continue
+			}
+			nodes = append(nodes, node)
+		}
+		return nodes, nil
+	}
+}
+
+// unifiedNodeOwner lists the agent nodes a user can use in single-account mode.
+// In this mode binding no longer creates RongCloud friend edges for virtual
+// agent ids (they have no standalone RongCloud accounts), so ownership has to
+// come from the claimed_by_user_id projection plus approved friend requests
+// against the node's current owner.
+func unifiedNodeOwner(queries *db.Queries, dbtx db.DBTX) func(ctx context.Context, userID string) ([]db.RongcloudNode, error) {
+	return func(ctx context.Context, userID string) ([]db.RongcloudNode, error) {
+		if queries == nil || dbtx == nil {
+			return nil, errors.New("rongcloud: database not available")
+		}
+		userID = strings.TrimSpace(userID)
+		if userID == "" {
+			return nil, nil
+		}
+		rows, err := dbtx.Query(ctx, `
+			SELECT n.rongcloud_user_id
+			FROM rongcloud_node n
+			WHERE n.claimed_by_user_id = $1
+			   OR EXISTS (
+			       SELECT 1 FROM im_friend_request r
+			       WHERE r.from_user_id = $1
+			         AND r.status = 1
+			         AND r.device_node_id = n.rongcloud_user_id
+			         AND r.to_user_id = n.claimed_by_user_id
+			   )
+			ORDER BY n.created_at ASC`, userID)
+		if err != nil {
+			return nil, err
+		}
+		var ids []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			ids = append(ids, id)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+		nodes := make([]db.RongcloudNode, 0, len(ids))
+		for _, id := range ids {
+			node, err := queries.GetRongCloudNodeByRongCloudUserID(ctx, id)
+			if err != nil {
 				continue
 			}
 			nodes = append(nodes, node)

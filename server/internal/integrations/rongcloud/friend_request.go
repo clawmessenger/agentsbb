@@ -301,6 +301,15 @@ func (h *systemHandler) handleFriendSendRequest(ctx context.Context, msg Normali
 	// 走到 reject 的撤边逻辑 —— 一条重复的 pending 被拒，不该毁掉已经生效的节点
 	// 关系。这是普通操作可达的路径，不是竞态，必须在入口挡住。
 	// （reject 那边还有 HasApproved 兜底，这里挡住是为了连行和融云申请都不产生。）
+	if h.unifiedAccount && h.friendRequests != nil && h.friendRequests.HasApproved != nil {
+		if approved, approvedErr := h.friendRequests.HasApproved(ctx, actor, deviceNodeID, ownerID); approvedErr == nil && approved {
+			return h.replyOK(ctx, msg, cmd, map[string]interface{}{
+				"status":  "alreadyFriend",
+				"ownerId": ownerID,
+				"nodeId":  deviceNodeID,
+			})
+		}
+	}
 	if ids, err := h.client.FriendIDs(ctx, actor); err != nil {
 		// 好友列表读不到只意味着少了一次短路：Create 幂等，reject 又有兜底，
 		// 不值得为此让「发申请」整体失败。
@@ -537,13 +546,15 @@ func (h *systemHandler) completeFriendRequest(ctx context.Context, request Frien
 		h.revokeCreatedOwnerEdges(ctx, createdOwnerEdges)
 		h.revokeNodeEdgesUnlessApproved(ctx, request.FromUserID, request.DeviceNodeID, request.ToUserID)
 	}
-	if _, err := h.client.addFriendWithOptType(ctx, request.FromUserID, request.DeviceNodeID, "", friendOptTypeDirect); err != nil {
-		rollback()
-		return request, ownerEdgeUnknown, fmt.Errorf("requester to node edge: %w", err)
-	}
-	if _, err := h.client.addFriendWithOptType(ctx, request.DeviceNodeID, request.FromUserID, "", friendOptTypeDirect); err != nil {
-		rollback()
-		return request, ownerEdgeUnknown, fmt.Errorf("node to requester edge: %w", err)
+	if !h.unifiedAccount {
+		if _, err := h.client.addFriendWithOptType(ctx, request.FromUserID, request.DeviceNodeID, "", friendOptTypeDirect); err != nil {
+			rollback()
+			return request, ownerEdgeUnknown, fmt.Errorf("requester to node edge: %w", err)
+		}
+		if _, err := h.client.addFriendWithOptType(ctx, request.DeviceNodeID, request.FromUserID, "", friendOptTypeDirect); err != nil {
+			rollback()
+			return request, ownerEdgeUnknown, fmt.Errorf("node to requester edge: %w", err)
+		}
 	}
 	// 3) 落状态之前再复核一次拥有者：上面那次检查与建边之间没有任何事务/锁保护，
 	//    设备在这中间被转移的话，边已经建给了旧主人批准的对象。这时必须撤销刚建的
@@ -638,6 +649,11 @@ func (h *systemHandler) resolveOwnerEdgeState(
 // 因此这里的 Warn **属于预期噪音，不要据此判断撤边失败**；真正的撤边失败只有
 // 结合融云侧好友列表才能确认。
 func (h *systemHandler) removeNodeEdges(ctx context.Context, fromUserID, deviceNodeID string) {
+	if h.unifiedAccount {
+		// Unified-account agents have no standalone RongCloud accounts; the
+		// approved im_friend_request row is the relationship truth.
+		return
+	}
 	if strings.TrimSpace(fromUserID) == "" || strings.TrimSpace(deviceNodeID) == "" {
 		return
 	}

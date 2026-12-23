@@ -23,6 +23,7 @@ type DiscussionCoordinator struct {
 	responseCh      chan NodeResponse
 	streamAssembler *StreamAssembler
 	bridge          *DiscussionBridge
+	routeFor        func(ctx context.Context, rcID string) DeliveryRoute
 	logger          *slog.Logger
 	mu              sync.Mutex
 	paused          bool
@@ -231,7 +232,25 @@ func (c *DiscussionCoordinator) sendYourTurn(ctx context.Context, speaker Speake
 			break
 		}
 	}
-	_, err := c.client.sendPrivateMessage(ctx, fromUserID, speaker.RongcloudUserID, objectNameCommand, string(payload))
+	target := speaker.RongcloudUserID
+	sendFrom := fromUserID
+	sendPayload := payload
+	if c.routeFor != nil {
+		if route := c.routeFor(ctx, speaker.RongcloudUserID); route.Enabled {
+			if route.TransportTargetID != "" {
+				target = route.TransportTargetID
+			}
+			sendPayload = InjectCommandRoute(payload, route)
+			if fromUserID != "" {
+				if hostRoute := c.routeFor(ctx, fromUserID); hostRoute.Enabled && hostRoute.TransportTargetID != "" {
+					sendFrom = hostRoute.TransportTargetID
+				} else if strings.TrimSpace(sendFrom) == "" {
+					sendFrom = "system"
+				}
+			}
+		}
+	}
+	_, err := c.client.sendPrivateMessage(ctx, sendFrom, target, objectNameCommand, string(sendPayload))
 	if err != nil {
 		return err
 	}

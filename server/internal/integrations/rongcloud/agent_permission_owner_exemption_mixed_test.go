@@ -8,8 +8,11 @@ package rongcloud
 // 后者是一种很容易写出来的错误实现（在 filter 外面判一次 actor），单 agent 用例
 // 发现不了，因为它和正确实现在单 agent 下等价。
 //
-// 本用例用 3 个不同主人的 agent 同场：A 发起时只有 A 的 agent 留下，B/C 的仍被
-// 各自主人关掉的开关拦住。
+// 本用例用 3 个不同主人的 agent 同场。2026-12-03 前：A 发起时只有 A 的 agent
+// 留下，B/C 的被各自主人关掉的开关拦住。2026-12-03 起群成员身份即授权，三个
+// 发起人都被算作群成员 → 三台全留下；底层「多主人各自豁免」的判据另由
+// TestFilterMembersByPermission_MixedOwnersOnlyActorOwnNodeKept 用 actorIsGroupMember=false
+// 守住（那条仍验证按各 agent 认领者判定，不受群成员豁免影响）。
 
 import (
 	"context"
@@ -88,7 +91,7 @@ func TestGroupRelayPermissionGate_MixedOwners(t *testing.T) {
 		{UserID: ownerA}, {UserID: ownerB}, {UserID: strange},
 	}, aiMembers...)
 
-	t.Run("A 发起：只剩 A 的 agent", func(t *testing.T) {
+	t.Run("A 发起：群成员身份放行全部 agent", func(t *testing.T) {
 		hub := newPermHub(permRelayRuntime(env.queries, testLogger()))
 		result := hub.StartGroupRelay(context.Background(), "g-mix-a-"+uniqueID("t"),
 			ownerA, "大家好", allMembers, aiMembers, nil, false)
@@ -96,17 +99,17 @@ func TestGroupRelayPermissionGate_MixedOwners(t *testing.T) {
 			t.Fatalf("code = %d (%s), want 200", result.code, result.message)
 		}
 		data, _ := result.data.(map[string]interface{})
-		if speakers, _ := data["speakers"].(int); speakers != 1 {
-			t.Fatalf("speakers = %v, want 1（只有 A 的 agent 被豁免）", data["speakers"])
+		if speakers, _ := data["speakers"].(int); speakers != 2 {
+			t.Fatalf("speakers = %v, want 2（群成员发起时两台都放行）", data["speakers"])
 		}
 	})
 
-	t.Run("陌生人发起：全部被拦 → 409", func(t *testing.T) {
+	t.Run("别的群成员发起：同样放行", func(t *testing.T) {
 		hub := newPermHub(permRelayRuntime(env.queries, testLogger()))
 		result := hub.StartGroupRelay(context.Background(), "g-mix-s-"+uniqueID("t"),
 			strange, "大家好", allMembers, aiMembers, nil, false)
-		if result.code != 409 {
-			t.Fatalf("code = %d (%s), want 409（陌生人不能借豁免放行）", result.code, result.message)
+		if result.code != 200 {
+			t.Fatalf("code = %d (%s), want 200（strange 是群成员）", result.code, result.message)
 		}
 	})
 }

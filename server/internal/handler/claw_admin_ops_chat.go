@@ -105,7 +105,11 @@ func (h *Handler) ClawAdminOpsChatSend(w http.ResponseWriter, r *http.Request) {
 	// 共用同一个机器级 ops 对端，不带它的话所有面板共享一条会话（2026-11-18
 	// 现场：codearts 与 opencode 的运维抽屉互相看见对方的诊断上下文）。
 	// peer_kind=agent 的回落路径也带上：设备端按「对端+agent」分桶同样成立。
-	requestID, code := h.OpsChat.Start(r.Context(), rec.NodeID, ctx.OpsPeerID, rec.AIType, text)
+	route := rongcloud.DeliveryRoute{}
+	if h.RongCloudNode != nil {
+		route = h.RongCloudNode.DeliveryRouteByRongCloudID(r.Context(), ctx.OpsPeerID)
+	}
+	requestID, code := h.OpsChat.StartWithRoute(r.Context(), rec.NodeID, ctx.OpsPeerID, rec.AIType, text, route)
 	if code != "" {
 		status := http.StatusServiceUnavailable
 		if code == rongcloud.OpsChatCodeBusy {

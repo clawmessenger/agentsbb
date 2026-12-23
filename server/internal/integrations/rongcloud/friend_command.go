@@ -116,13 +116,27 @@ func (h *systemHandler) handleFriendList(ctx context.Context, msg NormalizedMess
 		return h.replyErr(ctx, msg, cmd, 500, "failed to load the friend list")
 	}
 	records := make([]map[string]interface{}, 0, len(friends))
+	seen := make(map[string]bool, len(friends))
 	for _, friend := range friends {
 		// 内部节点（机器主节点 / ops 运维节点）不是「好友」，出现在列表里既
 		// 暴露内部账号，也会让客户端把它们当可聊天对象。
 		if h.isHiddenFriendNode(ctx, friend.UserID) {
 			continue
 		}
+		seen[friend.UserID] = true
 		records = append(records, h.friendRecord(ctx, friend))
+	}
+	if h.unifiedAccount {
+		for _, record := range unifiedFriendNodeRecords(ctx, h.dbtx, userID) {
+			id, _ := record["userId"].(string)
+			if id == "" || seen[id] {
+				continue
+			}
+			seen[id] = true
+			record["id"] = id
+			record["name"] = record["nickname"]
+			records = append(records, record)
+		}
 	}
 	// 页面两种读法都兼容：`Array.isArray(res.data) ? res.data : res.data.list`。
 	return h.replyOK(ctx, msg, cmd, map[string]interface{}{
@@ -154,6 +168,14 @@ func (h *systemHandler) handleFriendCheckRelation(ctx context.Context, msg Norma
 		if id == friendID {
 			isFriend = true
 			break
+		}
+	}
+	if !isFriend && h.unifiedAccount {
+		for _, record := range unifiedFriendNodeRecords(ctx, h.dbtx, userID) {
+			if id, _ := record["userId"].(string); id == friendID {
+				isFriend = true
+				break
+			}
 		}
 	}
 	// 申请状态现在有本地真相（im_friend_request，见 friend_request.go）：节点类
@@ -257,6 +279,22 @@ func (h *systemHandler) handleFriendDelete(ctx context.Context, msg NormalizedMe
 	if h.client == nil {
 		return h.replyErr(ctx, msg, cmd, 503, "friend service is unavailable")
 	}
+	if h.unifiedAccount && h.dbtx != nil && h.queries != nil {
+		if _, nodeErr := h.queries.GetRongCloudNodeByRongCloudUserID(ctx, friendID); nodeErr == nil {
+			// Removing a unified-account agent from contacts only drops the
+			// requester's approved share row. It must not release the owner's
+			// claimed_by projection or call RongCloud with a virtual node id.
+			if _, err := h.dbtx.Exec(ctx, `DELETE FROM im_friend_request
+				WHERE from_user_id = $1 AND device_node_id = $2 AND status = 1`, userID, friendID); err != nil {
+				h.logger.Warn("rongcloud: delete shared agent relation failed", "error", err, "user", userID, "node", friendID)
+				return h.replyErr(ctx, msg, cmd, 500, "failed to delete the friend")
+			}
+			return h.replyOK(ctx, msg, cmd, map[string]interface{}{
+				"friendId": friendID,
+				"deleted":  true,
+			})
+		}
+	}
 	if err := h.client.RemoveFriends(ctx, userID, friendID); err != nil {
 		h.logger.Error("rongcloud: friend delete", "error", err, "user_id", userID, "friend_id", friendID)
 		return h.replyErr(ctx, msg, cmd, 500, "failed to delete the friend")
@@ -341,13 +379,27 @@ func (h *systemHandler) friendRecord(ctx context.Context, friend friendEntry) ma
 	if nickname == "" {
 		nickname = friend.UserID
 	}
-	return map[string]interface{}{
+	record := map[string]interface{}{
 		"userId":      friend.UserID,
 		"id":          friend.UserID,
 		"nickname":    nickname,
 		"name":        nickname,
 		"portraitUri": DefaultPortraitIfEmpty(portrait),
 	}
+	if h.queries != nil {
+		if node, err := h.queries.GetRongCloudNodeByRongCloudUserID(ctx, friend.UserID); err == nil {
+			record["machineId"] = node.MachineID
+			record["agent"] = node.AiType.String
+			if h.routeFor != nil {
+				if route := h.routeFor(ctx, friend.UserID); route.Enabled {
+					record["unifiedAccount"] = true
+					record["imTargetId"] = route.TransportTargetID
+					record["ownerId"] = route.TransportTargetID
+				}
+			}
+		}
+	}
+	return record
 }
 
 // isAgentNode reports whether rcID 对应一台 AI 节点。

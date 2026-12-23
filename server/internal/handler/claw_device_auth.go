@@ -236,7 +236,7 @@ func (h *Handler) ClawGetDeviceSession(w http.ResponseWriter, r *http.Request) {
 // ClawGetPairingByCode GET /api/claw/pairing/code/{code} — Bearer auth via
 // clawRequireClawUser. Backs the browser verify page.
 func (h *Handler) ClawGetPairingByCode(w http.ResponseWriter, r *http.Request) {
-	userID, ok := h.clawRequireClawUser(w, r)
+	userID, ok := h.clawRequireClawUserOrAssertion(w, r)
 	if !ok {
 		return
 	}
@@ -276,7 +276,7 @@ func (h *Handler) ClawGetPairingByCode(w http.ResponseWriter, r *http.Request) {
 // node with a friend edge to the authorizing user, exactly like the legacy
 // ticket bind dialog.
 func (h *Handler) ClawBindPairingByCode(w http.ResponseWriter, r *http.Request) {
-	userID, ok := h.clawRequireClawUser(w, r)
+	userID, ok := h.clawRequireClawUserOrAssertion(w, r)
 	if !ok {
 		return
 	}
@@ -301,6 +301,10 @@ func (h *Handler) ClawBindPairingByCode(w http.ResponseWriter, r *http.Request) 
 	}
 	if session.Status != "claimed" {
 		clawJSON(w, 409, 409, "设备尚未连接，请先在终端运行 agentsbb pair", nil)
+		return
+	}
+	if qErr := h.clawCheckDeviceBindLimit(r.Context(), userID, session); qErr != nil {
+		clawJSON(w, http.StatusTooManyRequests, http.StatusTooManyRequests, clawDeviceLimitText(qErr), qErr.Data())
 		return
 	}
 	var req struct {

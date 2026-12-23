@@ -66,6 +66,17 @@ const (
 // 由 channel 层在凭据解析完成后绑定；未绑定时一切请求快速失败。
 type OpsChatSender func(ctx context.Context, toUserID, text, opsAgent string) (msgUID string, err error)
 
+// OpsChatUnifiedSender posts a fully-built unified-account payload (already
+// carrying kind/machineId/agent/agentTargetId/targetId/opsAgent) to the owner's
+// shared RongCloud account. Kept separate from OpsChatSender so legacy tests
+// and old deployments keep the exact previous wire shape.
+type OpsChatUnifiedDelivery struct {
+	ToUserID   string
+	ObjectName string
+	Content    string
+}
+type OpsChatUnifiedSender func(ctx context.Context, delivery OpsChatUnifiedDelivery) (msgUID string, err error)
+
 // OpsChatSnapshot 是轮询接口返回的那一份状态，字段与管理端契约一一对应。
 type OpsChatSnapshot struct {
 	RequestID string `json:"request_id"`
@@ -113,17 +124,24 @@ type opsChatRecord struct {
 	status    string
 	reply     string
 	errorCode string
+	// unified-account routing metadata
+	routeEnabled      bool
+	transportTargetID string
+	machineID         string
+	agent             string
+	agentTargetID     string
 }
 
 type OpsChatBroker struct {
 	logger *slog.Logger
 	now    func() time.Time
 
-	mu       sync.Mutex
-	send     OpsChatSender
-	recorder OpsChatRecorder
-	records  map[string]*opsChatRecord
-	byTarget map[string]string // 对端融云 id -> requestID；结算后仍保留到 retention
+	mu          sync.Mutex
+	send        OpsChatSender
+	sendUnified OpsChatUnifiedSender
+	recorder    OpsChatRecorder
+	records     map[string]*opsChatRecord
+	byTarget    map[string]string // 对端融云 id -> requestID；结算后仍保留到 retention
 }
 
 func NewOpsChatBroker(logger *slog.Logger) *OpsChatBroker {
@@ -142,6 +160,12 @@ func (b *OpsChatBroker) BindSender(send OpsChatSender) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.send = send
+}
+
+func (b *OpsChatBroker) BindUnifiedSender(send OpsChatUnifiedSender) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sendUnified = send
 }
 
 func (b *OpsChatBroker) BindRecorder(recorder OpsChatRecorder) {
@@ -183,6 +207,26 @@ func (b *OpsChatBroker) record(rec *OpsChatRecorded) {
 func (b *OpsChatBroker) Start(
 	ctx context.Context, nodeID, opsPeerID, opsAgent, text string,
 ) (requestID string, code string) {
+	return b.start(ctx, nodeID, opsPeerID, opsAgent, text, nil)
+}
+
+// StartWithRoute posts one ops question using the target's resolved unified
+// delivery route. route.Enabled=false falls back to the legacy sender.
+func (b *OpsChatBroker) StartWithRoute(
+	ctx context.Context, nodeID, opsPeerID, opsAgent, text string, route DeliveryRoute,
+) (requestID string, code string) {
+	if !route.Enabled {
+		return b.start(ctx, nodeID, opsPeerID, opsAgent, text, nil)
+	}
+	if route.VirtualTargetID == "" {
+		route.VirtualTargetID = opsPeerID
+	}
+	return b.start(ctx, nodeID, opsPeerID, opsAgent, text, &route)
+}
+
+func (b *OpsChatBroker) start(
+	ctx context.Context, nodeID, opsPeerID, opsAgent, text string, route *DeliveryRoute,
+) (requestID string, code string) {
 	if opsPeerID == "" || strings.TrimSpace(text) == "" {
 		return "", OpsChatCodeUnavailable
 	}
@@ -199,6 +243,13 @@ func (b *OpsChatBroker) Start(
 		expiresAt: now.Add(opsChatPendingHardLimit),
 		status:    "pending",
 	}
+	if route != nil && route.Enabled {
+		rec.routeEnabled = true
+		rec.transportTargetID = route.TransportTargetID
+		rec.machineID = route.MachineID
+		rec.agent = route.Agent
+		rec.agentTargetID = route.VirtualTargetID
+	}
 
 	b.mu.Lock()
 	swept := b.sweepLocked(now)
@@ -210,16 +261,34 @@ func (b *OpsChatBroker) Start(
 		}
 	}
 	send := b.send
+	sendUnified := b.sendUnified
 	b.records[requestID] = rec
 	b.byTarget[opsPeerID] = requestID
 	b.mu.Unlock()
 	b.recordAll(swept)
 
-	if send == nil {
+	if rec.routeEnabled && sendUnified == nil {
 		b.settle(requestID, "failed", "", OpsChatCodeUnavailable)
 		return "", OpsChatCodeUnavailable
 	}
-	msgUID, err := send(ctx, opsPeerID, text, rec.opsAgent)
+	if !rec.routeEnabled && send == nil {
+		b.settle(requestID, "failed", "", OpsChatCodeUnavailable)
+		return "", OpsChatCodeUnavailable
+	}
+	var msgUID string
+	var err error
+	if rec.routeEnabled {
+		payload, encErr := EncodeUnifiedUserTextEnvelope(text, *route, rec.opsAgent, nil)
+		if encErr != nil {
+			err = encErr
+		} else {
+			msgUID, err = sendUnified(ctx, OpsChatUnifiedDelivery{
+				ToUserID: route.TransportTargetID, ObjectName: objectNameText, Content: payload,
+			})
+		}
+	} else {
+		msgUID, err = send(ctx, opsPeerID, text, rec.opsAgent)
+	}
 	if err != nil {
 		b.logger.Warn("ops chat: send failed", "request_id", requestID, "peer", opsPeerID, "error", err)
 		b.settle(requestID, "failed", "", OpsChatCodeSendFailed)
@@ -298,13 +367,8 @@ func (b *OpsChatBroker) Accept(msg NormalizedMessage) bool {
 	now := b.now()
 	settled = b.sweepLocked(now)
 
-	requestID := b.byTarget[msg.FromUserID]
-	if requestID == "" {
-		return false
-	}
-	rec := b.records[requestID]
+	rec := b.findInboundRecordLocked(msg)
 	if rec == nil {
-		delete(b.byTarget, msg.FromUserID)
 		return false
 	}
 
@@ -363,6 +427,101 @@ func (b *OpsChatBroker) Accept(msg NormalizedMessage) bool {
 	default:
 		return false
 	}
+}
+
+// opsInboundRoute is the subset of the envelope / stream-frame routing
+// metadata needed to attribute a shared-account reply to the right ops peer.
+type opsInboundRoute struct {
+	MachineID        string `json:"machineId"`
+	Agent            string `json:"agent"`
+	AgentTargetID    string `json:"agentTargetId"`
+	RequestMessageID string `json:"request_message_id"`
+}
+
+func (b *OpsChatBroker) findInboundRecordLocked(msg NormalizedMessage) *opsChatRecord {
+	var meta opsInboundRoute
+	_ = json.Unmarshal([]byte(msg.Content), &meta)
+	hasRoute := strings.TrimSpace(meta.MachineID) != "" || strings.TrimSpace(meta.Agent) != "" || strings.TrimSpace(meta.AgentTargetID) != ""
+	if hasRoute {
+		var bestPending, bestSettled *opsChatRecord
+		for _, rec := range b.records {
+			if !rec.routeEnabled {
+				continue
+			}
+			if msg.FromUserID != "" && rec.transportTargetID != "" && msg.FromUserID != rec.transportTargetID {
+				continue
+			}
+			if meta.MachineID != "" && rec.machineID != "" && !strings.EqualFold(meta.MachineID, rec.machineID) {
+				continue
+			}
+			if meta.Agent != "" && rec.agent != "" && !strings.EqualFold(meta.Agent, rec.agent) {
+				continue
+			}
+			if meta.AgentTargetID != "" && rec.agentTargetID != "" && meta.AgentTargetID != rec.agentTargetID {
+				continue
+			}
+			if meta.RequestMessageID != "" && rec.msgUID != "" && meta.RequestMessageID != rec.msgUID {
+				continue
+			}
+			if rec.status == "pending" {
+				if bestPending == nil || rec.createdAt.After(bestPending.createdAt) {
+					bestPending = rec
+				}
+			} else if bestSettled == nil || rec.settledAt.After(bestSettled.settledAt) {
+				bestSettled = rec
+			}
+		}
+		if bestPending != nil {
+			return bestPending
+		}
+		if bestSettled != nil {
+			return bestSettled
+		}
+	}
+	// A wire chunk has no routing fields of its own until reassembled. Claim it
+	// only when there is exactly one pending unified request on this sender.
+	if msg.ObjectName == "chat_stream_chunk" {
+		var match *opsChatRecord
+		count := 0
+		for _, rec := range b.records {
+			if !rec.routeEnabled || rec.status != "pending" {
+				continue
+			}
+			if msg.FromUserID != "" && rec.transportTargetID != "" && msg.FromUserID != rec.transportTargetID {
+				continue
+			}
+			match = rec
+			count++
+		}
+		if count == 1 {
+			return match
+		}
+		return nil
+	}
+	if !hasRoute {
+		requestID := b.byTarget[msg.FromUserID]
+		if requestID != "" {
+			if rec := b.records[requestID]; rec != nil && !rec.routeEnabled {
+				return rec
+			}
+		}
+		// Some old/partially updated devices may reply without routing fields.
+		// When exactly one unified request is pending for this shared sender,
+		// the reply is unambiguous.
+		var match *opsChatRecord
+		count := 0
+		for _, rec := range b.records {
+			if !rec.routeEnabled || rec.transportTargetID != msg.FromUserID {
+				continue
+			}
+			match = rec
+			count++
+		}
+		if count == 1 {
+			return match
+		}
+	}
+	return nil
 }
 
 func (b *OpsChatBroker) settle(requestID, status, reply, code string) {

@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/quota"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
@@ -87,6 +88,16 @@ func (rt *discussionRuntime) actionRecommendRoles(ctx context.Context, cmd Comma
 		// 同一产品口径下 web 推 5 个、小程序（传 node_ids 走本命令）推 8 个。
 		maxRoles = min(recommendRoleCountCap, len(candidates))
 	}
+	if limit := rt.roundtable.maxRoleLimit(ctx, actor.RcID); limit >= 0 {
+		if limit < maxRoles {
+			maxRoles = limit
+		}
+		if maxRoles < 1 {
+			return commandResult{code: 429, message: "QUOTA_EXCEEDED", data: map[string]interface{}{
+				"kind": "roundtable", "limit": limit, "used": 0,
+			}}
+		}
+	}
 
 	// broker 往返（真实调设备端 agent）。等待上限由 host.TimeoutSeconds 决定。
 	if rt.nodeRequests == nil {
@@ -151,6 +162,12 @@ func (rt *discussionRuntime) actionRecommendRoles(ctx context.Context, cmd Comma
 func (rt *discussionRuntime) actionCreateRoundtable(ctx context.Context, cmd CommandContent, actor discussionActor) commandResult {
 	if rt.roundtable == nil {
 		return errResult(503, "discussion runtime not available")
+	}
+	// 旧五阶段创建同样受套餐讨论组数量上限约束（新引导链路在 shell 处校验）。
+	if rt.quota != nil {
+		if qErr := rt.quota.Check(ctx, actor.RcID, quota.KindDiscussion); qErr != nil {
+			return commandResult{code: 429, message: quota.CodeQuotaExceeded, data: qErr.Data()}
+		}
 	}
 	result, rErr := rt.roundtable.create(ctx, actor.RcID, cmd.Params)
 	if rErr != nil {
@@ -293,6 +310,8 @@ func roundtableErrorResult(e *RoundtableError) commandResult {
 		"ROLE_DEVICE_DUPLICATED", "ROLE_DEVICE_NOT_OWNED", "ROLE_DEVICE_UNAVAILABLE",
 		"ROLE_NAME_DUPLICATED", "MODEL_NOT_AVAILABLE":
 		return commandResult{code: 400, message: e.Code, data: e.Data}
+	case "QUOTA_EXCEEDED":
+		return commandResult{code: 429, message: e.Code, data: e.Data}
 	case "RECOMMENDATION_EXPIRED", "SYSTEM_HOST_CONFIG_CHANGED":
 		// 两者都是「这份推荐批次作废」，动作同一套：重新推荐。SYSTEM_HOST_CONFIG_CHANGED
 		// 过去混在 SYSTEM_HOST_OFFLINE（503）里，会把「改了主持配置」误报成「设备掉线」。

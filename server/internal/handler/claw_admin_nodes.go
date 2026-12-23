@@ -50,6 +50,7 @@ type clawAdminNodeRecord struct {
 	MachineID       string
 	Capabilities    []byte
 	DeployStatus    string
+	ClaimedByUserID string
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
 }
@@ -62,17 +63,21 @@ func (r clawAdminNodeRecord) dbNode() db.RongcloudNode {
 	node.RongcloudUserID = r.RongcloudUserID
 	node.AiType = pgtype.Text{String: r.AIType, Valid: r.AIType != ""}
 	node.Capabilities = r.Capabilities
+	if r.ClaimedByUserID != "" {
+		node.ClaimedByUserID = pgtype.Text{String: r.ClaimedByUserID, Valid: true}
+	}
 	return node
 }
 
 const clawAdminNodeColumns = `
 	id, node_id, rongcloud_user_id, COALESCE(ai_type, ''), COALESCE(machine_id, ''),
-	COALESCE(capabilities, '[]'::jsonb), deploy_status, created_at, updated_at`
+	COALESCE(capabilities, '[]'::jsonb), deploy_status, created_at, updated_at,
+	COALESCE(claimed_by_user_id, '')`
 
 func scanClawAdminNode(row pgx.Row) (clawAdminNodeRecord, error) {
 	var rec clawAdminNodeRecord
 	err := row.Scan(&rec.ID, &rec.NodeID, &rec.RongcloudUserID, &rec.AIType, &rec.MachineID,
-		&rec.Capabilities, &rec.DeployStatus, &rec.CreatedAt, &rec.UpdatedAt)
+		&rec.Capabilities, &rec.DeployStatus, &rec.CreatedAt, &rec.UpdatedAt, &rec.ClaimedByUserID)
 	return rec, err
 }
 
@@ -514,7 +519,8 @@ func (h *Handler) clawAdminNodeAgentCLIs(ctx context.Context) map[string]clawNod
 }
 
 // clawAdminNodeControl 是 rongcloud_node_control 的一行（运维期望状态 + 设备回执）。
-type clawAdminNodeControl struct {	DesiredState   string
+type clawAdminNodeControl struct {
+	DesiredState   string
 	DesiredVersion int64
 	// Applied* 是设备对这条指令的执行回执（迁移 611）。从未上报时 AppliedAt 无效，
 	// 页面据此显示「待设备确认」而不是「失败」—— 这两件事必须分开，否则离线设备

@@ -10,6 +10,45 @@ import (
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
+// TestNodeIsOnlineWithRouteUsesSharedAccount 钉住单账号模式的在线判定：
+// 节点行存的是虚拟融云 id（未注册账号），共享账号在线时必须判为在线。
+func TestNodeIsOnlineWithRouteUsesSharedAccount(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/user/checkOnline.json" {
+			t.Errorf("unexpected path: %s", r.URL.Path)
+		}
+		_ = r.ParseForm()
+		w.Header().Set("Content-Type", "application/json")
+		if r.PostForm.Get("userId") == "shared_user" {
+			fmt.Fprint(w, `{"code":200,"status":"1"}`)
+			return
+		}
+		fmt.Fprint(w, `{"code":200,"status":"0"}`)
+	}))
+	t.Cleanup(srv.Close)
+	client := newRongCloudAPIClient("k", "s", srv.URL, srv.Client(), testLogger())
+	node := db.RongcloudNode{
+		NodeID: "node-codex", RongcloudUserID: "codex_2703355371",
+		MachineID: "2703355371", DeployStatus: "offline",
+	}
+	routeFor := func(_ context.Context, rcID string) DeliveryRoute {
+		if rcID == "codex_2703355371" {
+			return DeliveryRoute{
+				Enabled: true, VirtualTargetID: rcID,
+				MachineID: "2703355371", Agent: "codex",
+				TransportTargetID: "shared_user",
+			}
+		}
+		return DeliveryRoute{VirtualTargetID: rcID, TransportTargetID: rcID}
+	}
+	if !nodeIsOnlineWithRoute(context.Background(), client, routeFor, node) {
+		t.Error("single-account node must use shared account presence")
+	}
+	if nodeIsOnline(context.Background(), client, node) {
+		t.Error("legacy helper must keep querying the virtual id")
+	}
+}
+
 // presenceServer 造一个只回答 /user/checkOnline.json 的融云假服务。
 // status 为 "" 时返回融云错误码，用来验证 presence 查询失败的行为。
 func presenceServer(t *testing.T, status string) *httptest.Server {

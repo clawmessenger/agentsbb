@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/quota"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
@@ -265,6 +266,10 @@ type roundtableCreationService struct {
 	queries    *db.Queries
 	client     *rongcloudAPIClient
 	hostLoader func(ctx context.Context) (DiscussionSystemHostConfig, bool, error)
+	// routeFor 解析单账号模式下的实际承载账号（共享账号），在线判定用。
+	routeFor func(ctx context.Context, rcID string) DeliveryRoute
+	// quota 用于按用户当前套餐校验单场圆桌的角色数量上限。
+	quota *quota.Service
 	// nodeOwner 按用户列「归属」节点（融云好友边语义，node_claim.go）。
 	nodeOwner func(ctx context.Context, userID string) ([]db.RongcloudNode, error)
 	// workflowAvailable 判定某个 round_policy 此刻是否真的可跑。P5 只有
@@ -312,6 +317,9 @@ func (s *roundtableCreationService) create(ctx context.Context, userID string, p
 	validated, cerr := s.validateCurrent(ctx, userID, canonical)
 	if cerr != nil {
 		return nil, cerr
+	}
+	if qErr := s.checkRoleLimit(ctx, userID, len(canonical.Roles)); qErr != nil {
+		return nil, &RoundtableError{Code: "QUOTA_EXCEEDED", Data: qErr.Data()}
 	}
 
 	if request.Status == "pending" {
@@ -621,7 +629,7 @@ func (s *roundtableCreationService) resolveHost(ctx context.Context) (roundtable
 	}
 	// 在线判定走融云 presence（见 node_presence.go），并把观测结果写回
 	// deploy_status 缓存，让列恢复成「最近一次观测」而不是永远 offline。
-	online := nodeIsOnline(ctx, s.client, node)
+	online := nodeIsOnlineWithRoute(ctx, s.client, s.routeFor, node)
 	syncNodePresenceCache(ctx, s.queries, node, online)
 	if !online {
 		// 对外只有一个 SYSTEM_HOST_OFFLINE，但内因有四种（节点行缺失 / 能力位缺 /

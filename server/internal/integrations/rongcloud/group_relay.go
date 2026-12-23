@@ -74,8 +74,12 @@ func (h *chatroomRelayHub) startGroupRelay(ctx context.Context, groupID, request
 	// resolveRelayDispatch 内部同时完成 filterMembersByPermission（hotfix 的
 	// sceneGroup 权限闸门 + 主人豁免）与 applyBehaviorPrompts（行为准则注入），
 	// 并在定向目标被筛空时回退全员（mentionFallback=true）。
-	speakers, mentionFallback, targeted := resolveRelayDispatch(
-		speakers, mentions, mentionAll, text, perms, sceneGroup, requesterRCID,
+	//
+	// 2026-12-03：这里传 actorIsGroupMember=true —— 入口上面的 groupHasMember
+	// 已确认 requesterRCID 是群成员。群成员身份本身构成授权（群主拉 agent 进群
+	// 即认可群内成员可唤起它），不再被 allow_group=false 的默认闸门挡住。
+	speakers, mentionFallback, targeted := resolveRelayDispatchWithGroupMember(
+		speakers, mentions, mentionAll, text, perms, sceneGroup, requesterRCID, true,
 	)
 	if len(speakers) == 0 {
 		return errRelayResult(409, "该群没有可发言的 AI 成员")

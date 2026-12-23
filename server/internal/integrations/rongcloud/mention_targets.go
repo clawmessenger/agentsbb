@@ -356,14 +356,30 @@ func resolveRelayDispatch(
 	scene agentPermissionScene,
 	actorRCID string,
 ) ([]relayMember, bool, bool) {
+	return resolveRelayDispatchWithGroupMember(allMembers, mentions, mentionAll, text, perms, scene, actorRCID, false)
+}
+
+// resolveRelayDispatchWithGroupMember 与 resolveRelayDispatch 逻辑完全一致，
+// 差别只在把「发言人是群成员」信号透传给权限过滤。目前仅普通群聊派发链路
+// （group_relay.go）传 true，其余调用保持原行为。
+func resolveRelayDispatchWithGroupMember(
+	allMembers []relayMember,
+	mentions []string,
+	mentionAll bool,
+	text string,
+	perms agentPermissionSet,
+	scene agentPermissionScene,
+	actorRCID string,
+	actorIsGroupMember bool,
+) ([]relayMember, bool, bool) {
 	// 全员基线先算好：无定向时直接用它，有定向但目标全被滤掉时也用它回退。
 	// 权限过滤是纯内存遍历，算一次比在回退分支里再算一次更省心。
-	full := filterMembersByPermission(allMembers, perms, scene, actorRCID)
+	full := filterMembersByPermissionWithGroupMember(allMembers, perms, scene, actorRCID, actorIsGroupMember)
 	targeted, directive := resolveMentionTargets(allMembers, mentions, mentionAll, text, relayMemberDisplayName)
 	if !directive {
 		return applyBehaviorPrompts(full, perms), false, false
 	}
-	if only := filterMembersByPermission(targeted, perms, scene, actorRCID); len(only) > 0 {
+	if only := filterMembersByPermissionWithGroupMember(targeted, perms, scene, actorRCID, actorIsGroupMember); len(only) > 0 {
 		return applyBehaviorPrompts(only, perms), false, true
 	}
 	return applyBehaviorPrompts(full, perms), true, false

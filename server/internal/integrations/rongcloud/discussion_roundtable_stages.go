@@ -130,7 +130,7 @@ func (s *roundtableCreationService) ownedAndEligibleNodesWithStats(ctx context.C
 			// 半串行（一次只能起 8 个），这里让 wg 统一等全部完成。
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			online[index] = nodeIsOnline(ctx, s.client, probe[index])
+			online[index] = nodeIsOnlineWithRoute(ctx, s.client, s.routeFor, probe[index])
 		}(index)
 	}
 	wg.Wait()

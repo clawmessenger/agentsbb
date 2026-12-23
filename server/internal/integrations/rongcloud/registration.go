@@ -28,6 +28,11 @@ type ChannelDeps struct {
 	// channel 侧绑定发送者并把设备回包认领回来。Nil 关闭该功能。
 	// 与 NodeRequests 一样是「一个实例、两端持有」，不能各建一个。
 	OpsChat *OpsChatBroker
+	// RouteResolver maps a virtual agent/node RongCloud id to its unified
+	// shared-account delivery route. Nil keeps legacy per-node account sends.
+	RouteResolver func(ctx context.Context, rcID string) DeliveryRoute
+	// UnifiedAccount mirrors CLAW_UNIFIED_ACCOUNT for handler-side projections.
+	UnifiedAccount bool
 	// GroupMirror supplies the database side of the `service=group` commands
 	// (the RongCloud group APIs live in this package, the tables in the HTTP
 	// layer). Nil disables the group commands.
@@ -75,12 +80,27 @@ func newRongCloudFactory(deps ChannelDeps) channel.Factory {
 			logger = slog.Default()
 		}
 		client := newRongCloudAPIClient(creds.AppKey, creds.AppSecret, deps.APIBase, deps.HTTPClient, logger)
+		routeFor := func(ctx context.Context, rcID string) DeliveryRoute {
+			if deps.RouteResolver != nil {
+				return deps.RouteResolver(ctx, rcID)
+			}
+			return DeliveryRoute{VirtualTargetID: rcID, TransportTargetID: rcID}
+		}
 		// The broker needs the credential-resolved system node id to send, which
 		// only exists here — hence the bind rather than a constructor argument.
 		if deps.NodeRequests != nil {
 			systemNodeID := creds.SystemNodeID
+			deps.NodeRequests.BindRouteResolver(routeFor)
 			deps.NodeRequests.BindSender(func(ctx context.Context, toUserID, content string) error {
-				_, err := client.sendPrivateMessage(ctx, systemNodeID, toUserID, objectNameCommand, content)
+				route := routeFor(ctx, toUserID)
+				target := toUserID
+				if route.Enabled {
+					if route.TransportTargetID != "" {
+						target = route.TransportTargetID
+					}
+					content = string(InjectCommandRoute([]byte(content), route))
+				}
+				_, err := client.sendPrivateMessage(ctx, systemNodeID, target, objectNameCommand, content)
 				return err
 			})
 		}
@@ -95,10 +115,14 @@ func newRongCloudFactory(deps ChannelDeps) channel.Factory {
 			deps.OpsChat.BindSender(func(ctx context.Context, toUserID, text, opsAgent string) (string, error) {
 				return client.sendPrivateMessage(ctx, systemNodeID, toUserID, objectNameText, encodeOpsTextContent(text, opsAgent))
 			})
+			deps.OpsChat.BindUnifiedSender(func(ctx context.Context, delivery OpsChatUnifiedDelivery) (string, error) {
+				return client.sendPrivateMessage(ctx, systemNodeID, delivery.ToUserID, delivery.ObjectName, delivery.Content)
+			})
 		}
 		var discussionRuntime *discussionRuntime
 		if deps.DiscussionRepository != nil {
 			discussionRuntime = newDiscussionRuntime(deps.Queries, deps.DiscussionRepository, client, creds.SystemNodeID, logger)
+			discussionRuntime.routeFor = routeFor
 			discussionRuntime.systemHostLoader = deps.SystemHostConfig
 			// P5：创建编排与 recommendRoles 的 broker 都挂在 runtime 上。
 			// nodeOwner 按「融云好友边」列用户归属节点（node_claim 语义的反向）：
@@ -106,7 +130,12 @@ func newRongCloudFactory(deps ChannelDeps) channel.Factory {
 			// 节点行。机器主节点 ai_type 为空 → 无讨论能力位，天然不进 eligible。
 			creation := newRoundtableCreationService(deps.Queries, client)
 			creation.hostLoader = deps.SystemHostConfig
-			creation.nodeOwner = friendEdgeNodeOwner(deps.Queries, client, logger)
+			if deps.UnifiedAccount && deps.DB != nil {
+				creation.nodeOwner = unifiedNodeOwner(deps.Queries, deps.DB)
+			} else {
+				creation.nodeOwner = friendEdgeNodeOwner(deps.Queries, client, logger)
+			}
+			creation.routeFor = routeFor
 			discussionRuntime.attachRoundtable(creation, deps.NodeRequests)
 			// P7：v3 交互轮次引擎就绪。interactiveEnabled 是 getWorkflowCapabilities
 			// 翻到 [2,3] 的唯一开关；workflowAvailable 让创建编排用同一个开关判定
@@ -116,6 +145,7 @@ func newRongCloudFactory(deps ChannelDeps) channel.Factory {
 			creation.workflowAvailable = discussionRuntime.roundtablePolicyAvailable
 			// 配额服务（Nil 放行）：空组直建 / 群创建 / 聊天室创建三入口共用。
 			discussionRuntime.quota = deps.Quota
+			creation.quota = deps.Quota
 			// 进程内控制门面：MCP 侧建组/确认/推进都走它，与 C 端同一套 action。
 			if deps.DiscussionControlSink != nil {
 				deps.DiscussionControlSink(newDiscussionControl(discussionRuntime, logger))
@@ -132,6 +162,9 @@ func newRongCloudFactory(deps ChannelDeps) channel.Factory {
 		// 没配 DB 时三者保持 nil，对应 service 回 503 —— 与 group/discussion
 		// 「未装配即降级」的语义一致。
 		systemHandler := newSystemHandler(client, creds.SystemNodeID, logger, deps.Queries, deps.Registry, deps.NodeRequests, deps.GroupMirror, discussionRuntime, relayHub)
+		systemHandler.unifiedAccount = deps.UnifiedAccount
+		systemHandler.dbtx = deps.DB
+		systemHandler.routeFor = routeFor
 		// ASR 语音转写闸门（ai/recognizeVoice）：nil = 未装配不设闸。
 		systemHandler.voiceGate = deps.AsrVoiceGate
 		if deps.DB != nil {
@@ -157,15 +190,20 @@ func newRongCloudFactory(deps ChannelDeps) channel.Factory {
 		} else {
 			logger.Warn("rongcloud: local IM services disabled (ChannelDeps.DB is nil) — service=user/friend/lobster/conversation will reply 503")
 		}
+		var chatroomInterject chatroomInterjectHook
+		if discussionRuntime != nil {
+			chatroomInterject = newChatroomInterjectHook(discussionRuntime)
+		}
 		return &rongcloudChannel{
-			cfg:           cfg,
-			creds:         creds,
-			client:        client,
-			systemHandler: systemHandler,
-			registrar:     deps.Registrar,
-			handler:       cfg.Handler,
-			opsChat:       deps.OpsChat,
-			logger:        logger,
+			cfg:               cfg,
+			creds:             creds,
+			client:            client,
+			systemHandler:     systemHandler,
+			registrar:         deps.Registrar,
+			handler:           cfg.Handler,
+			opsChat:           deps.OpsChat,
+			chatroomInterject: chatroomInterject,
+			logger:            logger,
 		}, nil
 	}
 }

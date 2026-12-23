@@ -34,9 +34,11 @@ const (
 
 // 内置默认配额（拍板项：讨论组 3 / 群聊 5 / 聊天室 1）。改动需改码重启。
 const (
-	DefaultDiscussionLimit = 3
-	DefaultGroupLimit      = 5
-	DefaultChatroomLimit   = 1
+	DefaultDiscussionLimit      = 3
+	DefaultGroupLimit           = 5
+	DefaultChatroomLimit        = 1
+	DefaultMaxDevices           = -1
+	DefaultMaxRoundtableMembers = -1
 )
 
 // CodeQuotaExceeded 是超限错误的对外错误码（命令通道 code=429 / REST 429）。
@@ -47,6 +49,32 @@ type Limits struct {
 	DiscussionLimit int `json:"discussion_limit"`
 	GroupLimit      int `json:"group_limit"`
 	ChatroomLimit   int `json:"chatroom_limit"`
+	// MaxDevices 是同时接入设备数上限（-1 不限 / 0 禁止 / N 上限）。
+	MaxDevices int `json:"max_devices"`
+	// MaxRoundtableMembers 是单个圆桌讨论组的 AI 参与角色数上限（主持人另计）。
+	MaxRoundtableMembers int `json:"max_roundtable_members"`
+}
+
+// PlanInfo 是用户当前生效套餐的完整配置（管理后台按套餐维护）。
+type PlanInfo struct {
+	ID          int    `json:"id"`
+	Name        string `json:"name"`
+	TierID      string `json:"tier_id"`
+	Description string `json:"description"`
+	Limits      Limits `json:"limits"`
+	Recommended bool   `json:"recommended"`
+	SortOrder   int    `json:"sort_order"`
+	IsDefault   bool   `json:"is_default"`
+}
+
+func defaultLimits() Limits {
+	return Limits{
+		DiscussionLimit:      DefaultDiscussionLimit,
+		GroupLimit:           DefaultGroupLimit,
+		ChatroomLimit:        DefaultChatroomLimit,
+		MaxDevices:           DefaultMaxDevices,
+		MaxRoundtableMembers: DefaultMaxRoundtableMembers,
+	}
 }
 
 // OverrideLimits 是按用户覆盖的写入形态：指针为 nil 表示「清除覆盖，跟随默认」。
@@ -102,42 +130,87 @@ func New(pool *pgxpool.Pool) *Service {
 	return &Service{pool: pool}
 }
 
+// ResolvePlanInfo 读取用户当前生效套餐（用户 plan_id 指向的启用中套餐；
+// 缺省回落默认套餐；都没有时回落内置默认）。每次实时查库，无缓存。
+// rowQuerier 抽象能执行单行查询的对象：*pgxpool.Pool 与事务 pgx.Tx 都满足。
+// Check 传入事务（tx），避免已持有事务连接时再向连接池申请第二条连接。
+type rowQuerier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+func (s *Service) ResolvePlanInfo(ctx context.Context, userID string) (PlanInfo, error) {
+	fallback := PlanInfo{Name: "免费版", Limits: defaultLimits()}
+	if s.pool == nil || userID == "" {
+		return fallback, nil
+	}
+	return s.resolvePlanInfo(ctx, s.pool, userID)
+}
+
+func (s *Service) resolvePlanInfo(ctx context.Context, q rowQuerier, userID string) (PlanInfo, error) {
+	fallback := PlanInfo{Name: "免费版", Limits: defaultLimits()}
+	scan := func(row pgx.Row) (PlanInfo, error) {
+		var info PlanInfo
+		err := row.Scan(
+			&info.ID, &info.Name, &info.TierID, &info.Description,
+			&info.Limits.DiscussionLimit, &info.Limits.GroupLimit, &info.Limits.ChatroomLimit,
+			&info.Limits.MaxDevices, &info.Limits.MaxRoundtableMembers,
+			&info.Recommended, &info.SortOrder, &info.IsDefault,
+		)
+		return info, err
+	}
+	row := q.QueryRow(ctx, `
+		SELECT p.id, p.name, COALESCE(p.tier_id, ''), p.description,
+		       p.discussion_limit, p.group_limit, p.chatroom_limit,
+		       p.max_devices, p.max_roundtable_members,
+		       p.recommended, p.sort_order, p.is_default
+		FROM claw_im_users u
+		JOIN claw_im_plan p ON p.id = u.plan_id
+		WHERE u.user_id = $1 AND p.status = 'active'`, userID)
+	info, err := scan(row)
+	if err == nil {
+		return info, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return fallback, fmt.Errorf("quota: resolve plan for %s: %w", userID, err)
+	}
+	row = q.QueryRow(ctx, `
+		SELECT id, name, COALESCE(tier_id, ''), description,
+		       discussion_limit, group_limit, chatroom_limit,
+		       max_devices, max_roundtable_members,
+		       recommended, sort_order, is_default
+		FROM claw_im_plan
+		WHERE is_default AND status = 'active'
+		LIMIT 1`)
+	info, err = scan(row)
+	if err == nil {
+		return info, nil
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fallback, nil
+	}
+	return fallback, fmt.Errorf("quota: resolve default plan: %w", err)
+}
+
 // Resolve 解析用户的最终生效上限：按用户覆盖 > 套餐 > 内置默认。
 func (s *Service) Resolve(ctx context.Context, userID string) (Limits, error) {
 	if s.pool == nil {
-		return s.resolve(ctx, nil, userID)
+		return s.resolve(ctx, nil, nil, userID)
 	}
-	return s.resolve(ctx, db.New(s.pool), userID)
+	return s.resolve(ctx, db.New(s.pool), s.pool, userID)
 }
 
-// resolve 在给定查询器上解析上限。Check 传入事务绑定的 queries，避免在已持有
+// resolve 在给定查询器上解析上限。Check 传入事务绑定的 queries 与 tx，避免在已持有
 // 事务连接时再向连接池申请第二条连接（小连接池并发下会自锁）。
-func (s *Service) resolve(ctx context.Context, queries *db.Queries, userID string) (Limits, error) {
-	limits := Limits{
-		DiscussionLimit: DefaultDiscussionLimit,
-		GroupLimit:      DefaultGroupLimit,
-		ChatroomLimit:   DefaultChatroomLimit,
-	}
-	if queries == nil || userID == "" {
+func (s *Service) resolve(ctx context.Context, queries *db.Queries, q rowQuerier, userID string) (Limits, error) {
+	limits := defaultLimits()
+	if q == nil || userID == "" {
 		return limits, nil
 	}
-	// 套餐层：用户 plan_id 指向的套餐，缺省落默认套餐；套餐行缺失/停用回落内置默认。
-	plan := db.ClawImPlan{}
-	planFound := false
-	if planID, err := queries.GetClawIMUserPlanID(ctx, userID); err == nil && planID.Valid {
-		if row, pErr := queries.GetClawIMPlan(ctx, planID.Int32); pErr == nil && row.Status == "active" {
-			plan, planFound = row, true
-		}
+	if plan, err := s.resolvePlanInfo(ctx, q, userID); err == nil {
+		limits = plan.Limits
 	}
-	if !planFound {
-		if row, pErr := queries.GetDefaultClawIMPlan(ctx); pErr == nil {
-			plan, planFound = row, true
-		}
-	}
-	if planFound {
-		limits.DiscussionLimit = int(plan.DiscussionLimit)
-		limits.GroupLimit = int(plan.GroupLimit)
-		limits.ChatroomLimit = int(plan.ChatroomLimit)
+	if queries == nil {
+		return limits, nil
 	}
 	// 覆盖层：非 NULL 的列压过套餐/默认。
 	override, err := queries.GetClawIMUserQuota(ctx, userID)
@@ -157,6 +230,72 @@ func (s *Service) resolve(ctx context.Context, queries *db.Queries, userID strin
 		limits.ChatroomLimit = int(override.ChatroomLimit.Int32)
 	}
 	return limits, nil
+}
+
+// CountDevices 统计用户已接入的设备台数：按机器去重（同一台机器绑定多个
+// agent 只算 1 台），不含内置运维节点与机器主节点。
+func (s *Service) CountDevices(ctx context.Context, userID string) (int, error) {
+	if s.pool == nil || userID == "" {
+		return 0, nil
+	}
+	var n int
+	err := s.pool.QueryRow(ctx, `
+		SELECT COUNT(DISTINCT machine_id)::int
+		FROM rongcloud_node
+		WHERE claimed_by_user_id = $1
+		  AND machine_id IS NOT NULL AND machine_id <> ''
+		  AND ai_type IS NOT NULL AND ai_type <> '' AND ai_type <> 'ops'`, userID).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("quota: count devices for %s: %w", userID, err)
+	}
+	return n, nil
+}
+
+// CheckDeviceBind 校验用户能否接入一台新设备：已在本人名下的同一台机器
+// （重绑 / 补绑 agent）直接放行；新设备按套餐 max_devices 校验。
+func (s *Service) CheckDeviceBind(ctx context.Context, userID, machineID string) *Error {
+	if s.pool == nil || userID == "" {
+		return nil
+	}
+	if machineID != "" {
+		var owns bool
+		if err := s.pool.QueryRow(ctx, `
+			SELECT EXISTS(
+				SELECT 1 FROM rongcloud_node
+				WHERE claimed_by_user_id = $1 AND machine_id = $2
+				  AND ai_type IS NOT NULL AND ai_type <> '' AND ai_type <> 'ops'
+			)`, userID, machineID).Scan(&owns); err == nil && owns {
+			return nil
+		}
+	}
+	limits, err := s.Resolve(ctx, userID)
+	if err != nil || limits.MaxDevices < 0 {
+		return nil
+	}
+	used, err := s.CountDevices(ctx, userID)
+	if err != nil {
+		return nil
+	}
+	if used >= limits.MaxDevices {
+		return &Error{Kind: "device", Limit: limits.MaxDevices, Used: used}
+	}
+	return nil
+}
+
+// CheckRoundtableMembers 校验单个圆桌讨论组的 AI 角色数是否超过当前套餐上限。
+// 主持人由系统单独承担，不计入角色数；上限为 -1 时不限制。
+func (s *Service) CheckRoundtableMembers(ctx context.Context, userID string, count int) *Error {
+	if s.pool == nil || userID == "" {
+		return nil
+	}
+	limits, err := s.Resolve(ctx, userID)
+	if err != nil || limits.MaxRoundtableMembers < 0 {
+		return nil
+	}
+	if count > limits.MaxRoundtableMembers {
+		return &Error{Kind: "roundtable", Limit: limits.MaxRoundtableMembers, Used: count}
+	}
+	return nil
 }
 
 // limitFor 取某类资源的生效上限。
@@ -252,7 +391,7 @@ func (s *Service) Check(ctx context.Context, userID string, kind Kind) *Error {
 	if err := queries.AdvisoryLockClawIMUserQuota(ctx, userID); err != nil {
 		return nil
 	}
-	limits, err := s.resolve(ctx, queries, userID)
+	limits, err := s.resolve(ctx, queries, tx, userID)
 	if err != nil {
 		return nil
 	}

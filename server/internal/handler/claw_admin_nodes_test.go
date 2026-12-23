@@ -246,9 +246,9 @@ func supHeartbeatRow(id pgtype.UUID, nodeID string) []any {
 func supMachineRows(machineID string, agentSeed byte) [][]any {
 	created := time.Date(2026, 10, 9, 3, 36, 47, 0, time.UTC)
 	return [][]any{
-		{supNodeUUID(0x01), "node_m", "rc_node_" + machineID, "", machineID, []byte(`[]`), "online", created, created},
-		{supNodeUUID(agentSeed), "node_a", "rc_node_" + machineID + "_hermes", "hermes", machineID, []byte(`[]`), "online", created, created},
-		{supNodeUUID(0x03), "node_o", "rc_node_" + machineID + "_ops", "ops", machineID, []byte(`[]`), "online", created, created},
+		{supNodeUUID(0x01), "node_m", "rc_node_" + machineID, "", machineID, []byte(`[]`), "online", created, created, ""},
+		{supNodeUUID(agentSeed), "node_a", "rc_node_" + machineID + "_hermes", "hermes", machineID, []byte(`[]`), "online", created, created, ""},
+		{supNodeUUID(0x03), "node_o", "rc_node_" + machineID + "_ops", "ops", machineID, []byte(`[]`), "online", created, created, ""},
 	}
 }
 

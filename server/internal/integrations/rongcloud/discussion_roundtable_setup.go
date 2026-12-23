@@ -579,6 +579,8 @@ func setupRecommendFailureMessage(code string) string {
 		return "系统主持 AI 当前不可用，请确认主持设备上的 AgentsBB 正在运行"
 	case "NO_ELIGIBLE_USER_DEVICES":
 		return "没有可用于讨论的在线设备"
+	case "ROLE_LIMIT_REACHED":
+		return "当前套餐的圆桌角色数量已达上限，请升级套餐或减少角色后开始讨论"
 	case "NO_PERMITTED_USER_DEVICES":
 		// 与上一句必须分开：设备是在线的，缺的是**主人**的开关。混成一句会把用户
 		// 引去反复重启设备，而真正要做的动作在另一个人的账号里。
@@ -739,6 +741,25 @@ func (rt *discussionRuntime) recommendForSetupBatch(ctx context.Context, discuss
 	maxRoles := recommendRoleCountCap
 	if req.nodeIDsGiven {
 		maxRoles = min(recommendRoleCountCap, len(candidates))
+	}
+	if limit := rt.roundtable.maxRoleLimit(ctx, d.CreatedBy); limit >= 0 {
+		if limit < maxRoles {
+			maxRoles = limit
+		}
+		if appendOK {
+			existing := 0
+			var prev []map[string]interface{}
+			if json.Unmarshal(appendRec.Roles, &prev) == nil {
+				existing = len(prev)
+			}
+			if remaining := limit - existing; remaining < maxRoles {
+				maxRoles = remaining
+			}
+		}
+		if maxRoles < 1 {
+			fail("ROLE_LIMIT_REACHED")
+			return
+		}
 	}
 	recommendPrompt := rt.roundtable.recommendationPrompt(ctx)
 	if appendOK {
@@ -1058,6 +1079,9 @@ func (rt *discussionRuntime) actionConfirmRoundtableSetup(ctx context.Context, c
 	}
 	// nodes 只带**过闸的**那些：ensureMembers 从这里取节点行落成员，多带一个
 	// 被权限拒的节点就等于把它写进成员表，而上面的循环已经保证没有这种角色。
+	if qErr := rt.roundtable.checkRoleLimit(ctx, actor.RcID, len(roles)); qErr != nil {
+		return commandResult{code: 429, message: "QUOTA_EXCEEDED", data: qErr.Data()}
+	}
 	validated := roundtableValidated{host: host, nodes: allowed}
 	if cerr := rt.roundtable.ensureMembers(ctx, chatroomID, canonical, validated); cerr != nil {
 		return roundtableErrorResult(cerr)

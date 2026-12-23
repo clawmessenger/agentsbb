@@ -16,9 +16,25 @@ package rongcloud
 import (
 	"context"
 	"log/slog"
+	"strings"
 
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
+
+// presenceTargetForRCID 返回真正需要查询融云在线状态的账号 id。
+// 单账号模式下节点/成员的虚拟融云 id 不再单独注册账号，所有 agent 复用
+// 认领用户的共享账号；此时必须查共享账号的在线状态，否则会永远判离线。
+func presenceTargetForRCID(ctx context.Context, routeFor func(context.Context, string) DeliveryRoute, rcID string) string {
+	target := strings.TrimSpace(rcID)
+	if routeFor == nil || target == "" {
+		return target
+	}
+	route := routeFor(ctx, target)
+	if route.Enabled && strings.TrimSpace(route.TransportTargetID) != "" {
+		return strings.TrimSpace(route.TransportTargetID)
+	}
+	return target
+}
 
 // nodeIsOnline 报告节点当前是否在线。client/rongcloud id 缺失时（单测或未装配
 // 融云凭据）回落读 deploy_status 列，保持历史行为。
@@ -31,23 +47,30 @@ import (
 // 同一件事，串行逐台问一遍是 1-4s × N 的主要来源。失败结果不缓存（见
 // node_presence_cache.go 的文件头注释）。
 func nodeIsOnline(ctx context.Context, client *rongcloudAPIClient, node db.RongcloudNode) bool {
-	if client == nil || node.RongcloudUserID == "" {
+	return nodeIsOnlineWithRoute(ctx, client, nil, node)
+}
+
+// nodeIsOnlineWithRoute 与 nodeIsOnline 同语义，但支持单账号路由：在线判定
+// 针对实际承载该节点的融云账号（共享账号），而不是未注册的虚拟节点 id。
+func nodeIsOnlineWithRoute(ctx context.Context, client *rongcloudAPIClient, routeFor func(context.Context, string) DeliveryRoute, node db.RongcloudNode) bool {
+	target := presenceTargetForRCID(ctx, routeFor, node.RongcloudUserID)
+	if client == nil || target == "" {
 		return node.DeployStatus == "online"
 	}
-	if online, hit := client.presence.lookup(node.RongcloudUserID); hit {
+	if online, hit := client.presence.lookup(target); hit {
 		return online
 	}
-	online, err := client.checkOnline(ctx, node.RongcloudUserID)
+	online, err := client.checkOnline(ctx, target)
 	if err != nil {
 		// 查询失败按离线处理（fail closed），但必须留痕：静默吞掉会让「节点真的
 		// 掉线」与「融云 API 打不通/凭据不对」看起来完全一样，排查时只能靠猜。
 		slog.Warn("rongcloud: 节点在线查询失败，按离线处理",
 			"node_id", node.NodeID,
-			"rongcloud_user_id", node.RongcloudUserID,
+			"rongcloud_user_id", target,
 			"error", err)
 		return false
 	}
-	client.presence.store(node.RongcloudUserID, online)
+	client.presence.store(target, online)
 	return online
 }
 
@@ -62,16 +85,23 @@ func nodeIsOnline(ctx context.Context, client *rongcloudAPIClient, node db.Rongc
 // 同样复用 client.presence 的短 TTL 缓存：一次接力里同一位成员只会在自己那
 // 一轮被问到（轮间隔以秒/分钟计），缓存主要用来吸收「同一轮内重复确认」。
 func nodePresenceByRCID(ctx context.Context, client *rongcloudAPIClient, rcID string) (online bool, known bool) {
-	if client == nil || rcID == "" {
+	return nodePresenceByRCIDWithRoute(ctx, client, nil, rcID)
+}
+
+// nodePresenceByRCIDWithRoute 是单账号感知的成员在线判定：成员表里存的是虚拟
+// 融云 id，真实连接在共享账号上，查询前先经 routeFor 解析出实际目标账号。
+func nodePresenceByRCIDWithRoute(ctx context.Context, client *rongcloudAPIClient, routeFor func(context.Context, string) DeliveryRoute, rcID string) (online bool, known bool) {
+	target := presenceTargetForRCID(ctx, routeFor, rcID)
+	if client == nil || target == "" {
 		return false, false
 	}
-	if online, hit := client.presence.lookup(rcID); hit {
+	if online, hit := client.presence.lookup(target); hit {
 		return online, true
 	}
-	online, known, err := client.checkOnlinePresence(ctx, rcID)
+	online, known, err := client.checkOnlinePresence(ctx, target)
 	if err != nil {
 		slog.Warn("rongcloud: 成员在线查询失败，按未知处理（不跳过）",
-			"rongcloud_user_id", rcID,
+			"rongcloud_user_id", target,
 			"error", err)
 		return false, false
 	}
@@ -80,7 +110,7 @@ func nodePresenceByRCID(ctx context.Context, client *rongcloudAPIClient, rcID st
 		// 当成离线 —— 调用方会照旧派发。
 		return false, false
 	}
-	client.presence.store(rcID, online)
+	client.presence.store(target, online)
 	return online, true
 }
 

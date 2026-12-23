@@ -169,6 +169,11 @@ func (c *clawRongClient) post(ctx context.Context, path string, form url.Values)
 	return io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 }
 
+// errClawRongUserDeactivated 融云 /user/getToken.json 返回 1002 "user is logout."
+// 表示该 userId 已被注销（例如管理员删除账号时调了 deactivate），注销后该 id
+// 无法再取 token；调用方需要为该用户换发一个新的融云 userId。
+var errClawRongUserDeactivated = errors.New("rongcloud user deactivated (user is logout)")
+
 func (c *clawRongClient) getUserToken(ctx context.Context, userID, name, portraitURI string) (string, error) {
 	form := url.Values{}
 	form.Set("userId", userID)
@@ -181,14 +186,18 @@ func (c *clawRongClient) getUserToken(ctx context.Context, userID, name, portrai
 		return "", err
 	}
 	var out struct {
-		Code  int    `json:"code"`
-		Token string `json:"token"`
+		Code         int    `json:"code"`
+		Token        string `json:"token"`
+		ErrorMessage string `json:"errorMessage"`
 	}
 	if err := json.Unmarshal(body, &out); err != nil {
 		return "", fmt.Errorf("rongcloud response: %.120s", body)
 	}
 	if out.Code != 200 {
-		return "", fmt.Errorf("rongcloud code %d", out.Code)
+		if out.Code == 1002 && strings.Contains(strings.ToLower(out.ErrorMessage), "logout") {
+			return "", errClawRongUserDeactivated
+		}
+		return "", fmt.Errorf("rongcloud code %d: %s", out.Code, out.ErrorMessage)
 	}
 	return out.Token, nil
 }
@@ -986,6 +995,10 @@ type clawPairingView struct {
 	ReportedAgents []string `json:"reportedAgents,omitempty"`
 	// BoundAgents 是用户在弹窗勾选绑定后生成的 [{agent,nodeId}] 结果。
 	BoundAgents []rongcloud.BoundAgentResult `json:"boundAgents,omitempty"`
+	// MachineID / ExistingAgents 描述该设备上已经绑定给当前账号的智能体，
+	// 供绑定弹窗把它们标成「已绑定」并禁用，避免重复勾选。
+	MachineID      string   `json:"machineId,omitempty"`
+	ExistingAgents []string `json:"existingAgents,omitempty"`
 	// CLIServerURL 只在「创建票据」时下发：设备端 CLI 二进制内置的默认服务端
 	// 地址。前端拿它当比较基准 —— 设备要连的地址与它一致时命令里省略
 	// `--server`，界面上不暴露域名；不一致（测试环境/本地代理）时必须显式传
@@ -1148,7 +1161,8 @@ func (h *Handler) ClawCreatePairing(w http.ResponseWriter, r *http.Request) {
 // ClawGetPairing GET /api/claw/pairing/{ticket} —— 旧站轮询票据状态（pending →
 // claimed / expired），供绑定弹窗自动确认。
 func (h *Handler) ClawGetPairing(w http.ResponseWriter, r *http.Request) {
-	if _, ok := h.clawRequireClawUser(w, r); !ok {
+	userID, ok := h.clawRequireClawUser(w, r)
+	if !ok {
 		return
 	}
 	if h.RongCloudPairing == nil {
@@ -1175,6 +1189,34 @@ func (h *Handler) ClawGetPairing(w http.ResponseWriter, r *http.Request) {
 		Status:    session.Status,
 		ExpiresAt: session.ExpiresAt.Time.Format(time.RFC3339),
 		AIType:    h.RongCloudPairing.SessionClaimedNodeAIType(r.Context(), session),
+	}
+	if session.Status == "claimed" && h.DB != nil && h.RongCloudNode != nil {
+		var candidateIDs []pgtype.UUID
+		if len(session.CandidateNodeIds) > 0 && json.Unmarshal(session.CandidateNodeIds, &candidateIDs) == nil && len(candidateIDs) > 0 {
+			var machineID string
+			if err := h.DB.QueryRow(r.Context(),
+				`SELECT COALESCE(machine_id, '') FROM rongcloud_node WHERE id = $1`,
+				candidateIDs[0]).Scan(&machineID); err == nil && strings.TrimSpace(machineID) != "" {
+				machineID = strings.TrimSpace(machineID)
+				view.MachineID = machineID
+				if records, listErr := h.RongCloudNode.LegacyNodeRecords(r.Context(), userID); listErr == nil {
+					seen := make(map[string]bool)
+					for _, rec := range records {
+						recMachine, _ := rec["machine_id"].(string)
+						if strings.TrimSpace(recMachine) != machineID {
+							continue
+						}
+						agent, _ := rec["agent"].(string)
+						agent = strings.TrimSpace(agent)
+						if agent == "" || seen[strings.ToLower(agent)] {
+							continue
+						}
+						seen[strings.ToLower(agent)] = true
+						view.ExistingAgents = append(view.ExistingAgents, agent)
+					}
+				}
+			}
+		}
 	}
 	var reported []string
 	if len(session.ReportedAgents) > 0 && json.Unmarshal(session.ReportedAgents, &reported) == nil && len(reported) > 0 {
@@ -1243,6 +1285,10 @@ func (h *Handler) ClawBindPairing(w http.ResponseWriter, r *http.Request) {
 	}
 	// 绑定时 bindAgentsToMachine 会写好 claimed_by_user_id 投影列，需要连接池。
 	h.clawAttachNodeClaimDB()
+	if qErr := h.clawCheckDeviceBindLimit(r.Context(), userID, session); qErr != nil {
+		clawJSON(w, http.StatusTooManyRequests, http.StatusTooManyRequests, clawDeviceLimitText(qErr), qErr.Data())
+		return
+	}
 	results, err := h.RongCloudNode.BindAgents(r.Context(), session, req.Agents, userID, req.Force)
 	if err != nil {
 		if conflicts := clawBindOwnerConflicts(err); conflicts != nil {
@@ -1311,6 +1357,9 @@ func (h *Handler) ClawDeviceBindAgents(w http.ResponseWriter, r *http.Request) {
 		CredentialID string   `json:"credentialId"`
 		Secret       string   `json:"secret"`
 		Agents       []string `json:"agents"`
+		// Preinstall=true 时把 agent 加进设备拥有者的好友列表并发欢迎消息，
+		// 使虚拟 agent（如 superwagie）出现在 C 端会话列表。普通 ops 绑定不带。
+		Preinstall bool `json:"preinstall"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil || req.NodeID == "" || req.CredentialID == "" || req.Secret == "" {
 		clawJSON(w, 400, 400, "缺少设备凭据", nil)
@@ -1320,7 +1369,23 @@ func (h *Handler) ClawDeviceBindAgents(w http.ResponseWriter, r *http.Request) {
 		clawJSON(w, 400, 400, "缺少要绑定的智能体", nil)
 		return
 	}
-	results, err := h.RongCloudNode.BindAgentsByDeviceCredential(r.Context(), req.NodeID, req.CredentialID, req.Secret, req.Agents)
+	var (
+		results []rongcloud.BoundAgentResult
+		err     error
+	)
+	if req.Preinstall {
+		// 预装一次只处理一个虚拟 agent；多个时退化为逐个绑定。
+		for _, agent := range req.Agents {
+			one, preErr := h.RongCloudNode.PreinstallVirtualAgentByDeviceCredential(r.Context(), req.NodeID, req.CredentialID, req.Secret, agent)
+			if preErr != nil {
+				err = preErr
+				break
+			}
+			results = append(results, one...)
+		}
+	} else {
+		results, err = h.RongCloudNode.BindAgentsByDeviceCredential(r.Context(), req.NodeID, req.CredentialID, req.Secret, req.Agents)
+	}
 	if err != nil {
 		if errors.Is(err, rongcloud.ErrInvalidDeviceCredential) {
 			clawJSON(w, 401, 401, "设备凭据无效", nil)
@@ -1645,7 +1710,13 @@ func (h *Handler) ClawDeleteNode(w http.ResponseWriter, r *http.Request) {
 	}
 	// unregister=true：用户在前端确认弹窗里选了「注销 Agent 并解绑」—— 融云
 	// 账号永久注销（不可恢复），必须显式 opt-in；缺省仅解除绑定。
-	if r.URL.Query().Get("unregister") == "true" {
+	// 单账号模式下 agent 没有独立融云账号，不能对虚拟节点 id 调注销；旧前端
+	// 缓存可能仍带 unregister=true，这里统一降级为普通解除绑定。
+	unregister := r.URL.Query().Get("unregister") == "true"
+	if unregister && h.RongCloudNode != nil && h.RongCloudNode.UnifiedAccountEnabled() {
+		unregister = false
+	}
+	if unregister {
 		err = ops.UnregisterNode(r.Context(), node, userID)
 	} else {
 		err = ops.UnbindNode(r.Context(), node, userID)

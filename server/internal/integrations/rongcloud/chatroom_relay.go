@@ -698,7 +698,7 @@ func (h *chatroomRelayHub) pump(ctx context.Context, s *relaySession) {
 			// 判定口径：只在**确实离线**（known && !online）时跳过；问不出结论
 			// （融云 5xx/超时/响应缺 status）时照旧派发 —— 拿不到在线状态就把
 			// 全员判离线，等于用一次接口抖动让整个群哑掉，比多等一轮严重得多。
-			if online, known := nodePresenceByRCID(ctx, h.rt.client, member.rcID); known && !online {
+			if online, known := nodePresenceByRCIDWithRoute(ctx, h.rt.client, h.rt.routeFor, member.rcID); known && !online {
 				h.rt.logger.Info("relay: member offline, skipping",
 					"chatroom", s.chatroomRCID, "group", s.isGroup,
 					"target", member.rcID, "round", s.roundIndex+1)
@@ -1392,13 +1392,83 @@ func relayHistoryWindow(history []relayRound, viewerRole string, fallbackN int) 
 	return out
 }
 
+// relayHistoryWindowKeepUserText 是 relayHistoryWindow 的群聊专用变体：用户消息
+// 不参与「自己上次发言」锚点裁剪，agent 回复仍按锚点裁。
+//
+// 为什么要分开裁：用户说的每句话都是整场对话的诉求锚点，不该因为某位 agent 恰好
+// 在那之后发过言就永远看不到它（线上 2026-12-03：用户 11 点前布置的话，被 dsh
+// 连着几句发言的锚点整段裁掉，agent 答非所问）。但 agent 自己的回复必须保留
+// 「自己上次发言 → 现在」的裁法 —— 全量累计时，模型会把别人前几轮的立场当成
+// 自己说过的话复述（越聊越像同一个人）。
+//
+// 与 relayHistoryWindow 相同：窗口尾部恒等于 history 尾部（buildPrompt 的
+// 「接住上一位」依赖这一点）；返回新切片，不改传入的 history；silent 占位不进历史。
+// 预算取舍仍由 relayHistoryBlock 负责（从新到旧装，装不下丢最旧的）。
+func relayHistoryWindowKeepUserText(history []relayRound, viewerRole string, fallbackN int) []relayRound {
+	if len(history) == 0 {
+		return nil
+	}
+	startRound, startReply := -1, -1
+	// agent 回复的锚点：viewer 最后一次发言所在轮 + 该轮的最后一条。
+	if viewerRole != "" {
+		for i := len(history) - 1; i >= 0 && startRound < 0; i-- {
+			replies := history[i].replies
+			for j := len(replies) - 1; j >= 0; j-- {
+				if replies[j].roleName == viewerRole {
+					startRound, startReply = i, j
+					break
+				}
+			}
+		}
+	}
+	if startRound < 0 {
+		if fallbackN <= 0 {
+			fallbackN = 1
+		}
+		remaining := fallbackN
+		for i := len(history) - 1; i >= 0 && startRound < 0; i-- {
+			n := len(history[i].replies)
+			if n == 0 {
+				continue
+			}
+			if n >= remaining {
+				startRound, startReply = i, n-remaining
+				break
+			}
+			remaining -= n
+		}
+		if startRound < 0 {
+			startRound, startReply = 0, 0
+		}
+	}
+	// 与 relayHistoryWindow 的关键差别：从 0 遍历（而不是从 startRound），
+	// 所有轮次的 userText 都保留；只有 agent 回复按锚点裁。
+	out := make([]relayRound, 0, len(history))
+	for i := 0; i < len(history); i++ {
+		from := 0
+		switch {
+		case i < startRound:
+			from = len(history[i].replies) // 锚点之前：agent 回复全丢，用户消息保留
+		case i == startRound:
+			from = startReply
+		}
+		round := relayRound{userText: history[i].userText}
+		if from < len(history[i].replies) {
+			round.replies = append([]relayReply(nil), history[i].replies[from:]...)
+		}
+		out = append(out, round)
+	}
+	return out
+}
+
 // relayHistoryBlock 把最近若干轮已完成对话渲染成提示词里的上下文段。空历史、
 // 零预算返回空串（整段省略）。只渲染装得进 budget 的**最新**轮次：装不下的旧
 // 轮次直接丢弃 —— 宁可少给上下文，也不能把提示词撑过 CLI 的 argv 上限（见
 // relayPromptContextLimit）。
 //
-// viewerRole / fallbackN 决定**看到哪一段**：先按 relayHistoryWindow 裁出
-// viewer 自己的窗口，再做预算取舍。顺序不能反 —— 窗口是「该不该看到」，预算是
+// viewerRole / fallbackN 决定**看到哪一段**：群聊链路先按
+// relayHistoryWindowKeepUserText 裁出窗口（用户消息全留、agent 回复按自己上次
+// 发言裁），再做预算取舍。顺序不能反 —— 窗口是「该不该看到」，预算是
 // 「装不装得下」；先按预算装完再裁窗口，会把别人轮次的话头算进额度里。
 //
 // 措辞是「把话头往下带」而不是「不要复述」：接龙本来就要求承接前文，明说
@@ -1407,7 +1477,7 @@ func relayHistoryBlock(history []relayRound, budget int, viewerRole string, fall
 	if len(history) == 0 || budget <= 0 {
 		return ""
 	}
-	history = relayHistoryWindow(history, viewerRole, fallbackN)
+	history = relayHistoryWindowKeepUserText(history, viewerRole, fallbackN)
 	if len(history) == 0 {
 		return ""
 	}
@@ -1551,7 +1621,7 @@ func (h *chatroomRelayHub) AcceptResponse(ctx context.Context, senderID, request
 	for _, s := range h.sessions {
 		if s.requestID == requestID {
 			session = s
-			if s.senderRCID == senderID && s.index < len(s.members) {
+			if h.rt != nil && h.rt.senderMatchesVirtual(ctx, senderID, s.senderRCID) && s.index < len(s.members) {
 				member = s.members[s.index]
 				memberFound = true
 				done = s.currentDone
@@ -1785,6 +1855,24 @@ type agentPermissionSet map[string]agentPermission
 // actorRCID 为空表示「拿不到发起人」：**不豁免**，照常按开关判。缺参数不是放行
 // 理由，fail-closed 在这里优先于「尽量派发」。
 func (s agentPermissionSet) allows(rcID string, scene agentPermissionScene, actorRCID string) bool {
+	return s.allowsWithGroupMember(rcID, scene, actorRCID, false)
+}
+
+// allowsWithGroupMember 在 allows 的基础上多一条豁免：**发言人是群成员**。
+//
+// 为什么单独加一条而不是改 allows：allows 的三个调用点语义不同 —— 聊天室与
+// 讨论组 v3 没有「发言人是本群成员」这个可靠信号（讨论组轮次由系统按
+// speaking_order 推进，发起人可能是 AI），只有普通群聊的入口在派发前用
+// groupHasMember 校验过 requesterRCID 必须是群成员。把豁免收敛到这个专用入口，
+// 其余场景与既有红线测试一行不动。
+//
+// 群成员豁免的业务口径（2026-12-03 拍板）：群主把 agent 拉进群，本身就是一次
+// 授权 —— 群内成员理应能唤起它。迁移 607 的 allow_group 默认 false 只挡「被
+// 分享到别人的群」，不该让「人在群里、agent 也在群里，却谁都叫不动」。
+// 判定顺序：找不到节点行仍 fail-closed；已认领且群成员豁免成立即放行；否则
+// 原样回落到 allowGroup 等场景开关。设备主人仍可用群主「暂停 OpenClaw」或把
+// agent 移出群来收回授权 —— 收紧手段没有被拿掉。
+func (s agentPermissionSet) allowsWithGroupMember(rcID string, scene agentPermissionScene, actorRCID string, actorIsGroupMember bool) bool {
 	perm, ok := s[rcID]
 	if !ok {
 		return false
@@ -1793,6 +1881,9 @@ func (s agentPermissionSet) allows(rcID string, scene agentPermissionScene, acto
 		return true
 	}
 	if actorRCID != "" && perm.claimedBy != "" && perm.claimedBy == actorRCID {
+		return true
+	}
+	if scene == sceneGroup && actorIsGroupMember {
 		return true
 	}
 	switch scene {
@@ -1953,9 +2044,16 @@ func (rt *discussionRuntime) agentPermissions(ctx context.Context, rcIDs []strin
 // actorRCID 是「这次派发为谁的意图服务」，原样透传给 allows 做主人豁免判定；
 // 传空串表示拿不到发起人，此时不豁免（见 allows 的说明）。
 func filterMembersByPermission(members []relayMember, perms agentPermissionSet, scene agentPermissionScene, actorRCID string) []relayMember {
+	return filterMembersByPermissionWithGroupMember(members, perms, scene, actorRCID, false)
+}
+
+// filterMembersByPermissionWithGroupMember 与 filterMembersByPermission 相同，
+// 差别只在把「发言人是群成员」信号透传给 allowsWithGroupMember。
+// 目前仅普通群聊派发链路（group_relay.go）传 true，其余调用保持原行为。
+func filterMembersByPermissionWithGroupMember(members []relayMember, perms agentPermissionSet, scene agentPermissionScene, actorRCID string, actorIsGroupMember bool) []relayMember {
 	out := make([]relayMember, 0, len(members))
 	for _, member := range members {
-		if !perms.allows(member.rcID, scene, actorRCID) {
+		if !perms.allowsWithGroupMember(member.rcID, scene, actorRCID, actorIsGroupMember) {
 			continue
 		}
 		out = append(out, member)

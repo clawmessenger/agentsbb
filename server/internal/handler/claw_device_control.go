@@ -38,6 +38,9 @@ type clawDeviceControlState struct {
 	AllowChatroom   bool   `json:"allowChatroom"`
 	AllowFs         bool   `json:"allowFs"`
 	BehaviorPrompt  string `json:"behaviorPrompt"`
+	// WorkDir 是主人给这个 agent 配置的工作目录（绝对路径），空串 = 未配置。
+	// 设备端据此给 agent 子进程传 --cd（codex 的 resume 会恢复旧 cwd，必须显式覆盖）。
+	WorkDir string `json:"workDir"`
 }
 
 // ClawDeviceControl POST /api/claw/device/control —— agentsbb supervisor 轮询
@@ -317,6 +320,7 @@ func applyDevicePermissions(states []clawDeviceControlState, refs []rongcloud.Ag
 		states[i].AllowDiscussion = row.AllowDiscussion
 		states[i].AllowChatroom = row.AllowChatroom
 		states[i].AllowFs = row.AllowFs
+		states[i].WorkDir = row.WorkDir
 		// 下发的是**生效值**：设备端不该知道「默认模板」这个概念，也不该各自
 		// 维护一份文案（三端漂移会让同一个 agent 在不同场景有两套准则）。
 		states[i].BehaviorPrompt = rongcloud.EffectiveAgentBehaviorPrompt(row.BehaviorPrompt)

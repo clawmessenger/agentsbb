@@ -33,7 +33,31 @@ func (h *Handler) ClawGetMyQuota(w http.ResponseWriter, r *http.Request) {
 		clawJSON(w, 500, 500, "查询配额失败", nil)
 		return
 	}
-	clawJSON(w, 200, 200, "", usage)
+	resp := map[string]interface{}{
+		"discussion": usage.Discussion,
+		"group":      usage.Group,
+		"chatroom":   usage.Chatroom,
+	}
+	if plan, pErr := h.ClawQuota.ResolvePlanInfo(r.Context(), userID); pErr == nil {
+		devicesUsed, _ := h.ClawQuota.CountDevices(r.Context(), userID)
+		remaining := -1
+		if plan.Limits.MaxDevices >= 0 {
+			remaining = plan.Limits.MaxDevices - devicesUsed
+			if remaining < 0 {
+				remaining = 0
+			}
+		}
+		resp["plan"] = map[string]interface{}{
+			"id": plan.ID, "name": plan.Name, "tier_id": plan.TierID,
+			"description": plan.Description, "limits": plan.Limits,
+			"recommended": plan.Recommended, "sort_order": plan.SortOrder,
+			"is_default": plan.IsDefault,
+		}
+		resp["devices"] = map[string]interface{}{
+			"limit": plan.Limits.MaxDevices, "used": devicesUsed, "remaining": remaining,
+		}
+	}
+	clawJSON(w, 200, 200, "", resp)
 }
 
 // ClawListMyDiscussions GET /api/my/discussions?status=configuring

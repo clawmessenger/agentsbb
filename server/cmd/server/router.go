@@ -1270,15 +1270,23 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 			// MCP 的讨论控制门面：channel 装配时回填（内部持有 discussionRuntime），
 			// 装配完在下面赋给 h.RongCloudControl。
 			var rcDiscussionControl *rongcloud.DiscussionControl
+			// Build NodeService before the channel so its unified-account route
+			// resolver can be handed to server-originated private deliveries.
+			rcClient := rongcloud.NewRongCloudAPIClientForServices(rcBox, queries, slog.Default())
+			h.RongCloudNode = rongcloud.NewNodeService(queries, rcClient, rcBox, slog.Default())
+			h.RongCloudNode.SetPerAgentOpsEnabled(envBool("CLAW_PER_AGENT_OPS_ENABLED", false))
+			h.RongCloudNode.SetUnifiedAccountEnabled(envBool("CLAW_UNIFIED_ACCOUNT", true))
 			rongcloud.RegisterRongCloud(channelRegistry, rongcloud.ChannelDeps{
-				Registrar:    rcDispatcher,
-				Decrypt:      rcBox.Open,
-				Logger:       slog.Default(),
-				Queries:      queries,
-				Registry:     rcRegistry,
-				NodeRequests: rcNodeRequests,
-				OpsChat:      rcOpsChat,
-				Quota:        rcQuota,
+				Registrar:      rcDispatcher,
+				Decrypt:        rcBox.Open,
+				Logger:         slog.Default(),
+				Queries:        queries,
+				Registry:       rcRegistry,
+				NodeRequests:   rcNodeRequests,
+				OpsChat:        rcOpsChat,
+				RouteResolver:  h.RongCloudNode.DeliveryRouteByRongCloudID,
+				UnifiedAccount: envBool("CLAW_UNIFIED_ACCOUNT", true),
+				Quota:          rcQuota,
 				DiscussionControlSink: func(control *rongcloud.DiscussionControl) {
 					rcDiscussionControl = control
 				},
@@ -1302,22 +1310,13 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 			})
 
 			// Phase 2a: construct service-layer dependencies.
-			rcClient := rongcloud.NewRongCloudAPIClientForServices(rcBox, queries, slog.Default())
 			h.RongCloudInstall = rongcloud.NewInstallService(queries, rcBox, slog.Default())
-			h.RongCloudNode = rongcloud.NewNodeService(queries, rcClient, rcBox, slog.Default())
-			// per-agent 运维账号默认退役（2026-11，融云注册用户上限 100）：
-			// 每台机器保留一个机器级 ops，作用域隔离改由提示词 + 命令层 scope
-			// 承担。需要旧行为时把 CLAW_PER_AGENT_OPS_ENABLED 置真。
-			h.RongCloudNode.SetPerAgentOpsEnabled(envBool("CLAW_PER_AGENT_OPS_ENABLED", false))
-			// 单账号身份模型：所有 agent/ops 复用认领用户的融云账号，消息按
-			// envelope 里的 machineId/agent/sessionId 路由。默认开启，老设备
-			// 端不读这些新字段，行为不受影响；置 CLAW_UNIFIED_ACCOUNT=0 回退。
-			h.RongCloudNode.SetUnifiedAccountEnabled(envBool("CLAW_UNIFIED_ACCOUNT", true))
 			h.RongCloudChatroom = rongcloud.NewChatroomService(queries, rcClient, slog.Default())
 			h.RongCloudPairing = rongcloud.NewPairingService(queries, rcBox, slog.Default())
 			// The coordinator needs the admin-configured 「人设提示词」 for the
 			// host node; the config row lives on the HTTP side.
 			h.RongCloudDiscussion = rongcloud.NewDiscussionService(queries, rcClient, rcRegistry, rcBridge, h.ClawDiscussionHostPersona, slog.Default())
+			h.RongCloudDiscussion.SetRouteResolver(h.RongCloudNode.DeliveryRouteByRongCloudID)
 			h.RongCloudControl = rcDiscussionControl
 			h.RongCloudNodeRequests = rcNodeRequests
 			h.OpsChat = rcOpsChat
@@ -1725,7 +1724,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	r.Get("/api/claw/contact-remarks", h.ClawListContactRemarks)
 	r.Put("/api/claw/contact-remarks", h.ClawUpdateContactRemark)
 
-	// AgentsBB (虾说一气) compatibility API — 移植自旧 Python 后端的公开契约，
+	// AgentsBB (虾说) compatibility API — 移植自旧 Python 后端的公开契约，
 	// 供 agentsbb-web / agentsbb-uniapp 前端直连。
 	r.Post("/api/register", h.ClawRegister)
 	r.Post("/api/login", h.ClawLogin)
@@ -1754,6 +1753,22 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	// 验证码登录：手机号/邮箱收码即登（unihub 校验，本地映射）。
 	r.Post("/api/auth/unified/code/send", h.ClawUnifiedCodeSend)
 	r.Post("/api/auth/unified/code/login", h.ClawUnifiedCodeLogin)
+	// 多账户登录时用户选定身份后调 authorize 换设备令牌（已在登录态时即切换身份）。
+	r.Post("/api/auth/unified/authorize", h.ClawUnifiedAuthorize)
+	r.Post("/api/auth/unified/switch", h.ClawUnifiedSwitch)
+	// 账号中心：当前身份、邮箱/手机号补绑换绑、套餐与商品卡（均需虾说登录态）。
+	r.Get("/api/auth/unified/identity", h.ClawUnifiedIdentity)
+	r.Get("/api/auth/unified/contact/options", h.ClawUnifiedContactOptions)
+	r.Post("/api/auth/unified/contact/verify-identity/send-code", h.ClawUnifiedContactVerifySendCode)
+	r.Post("/api/auth/unified/contact/verify-identity", h.ClawUnifiedContactVerifyIdentity)
+	r.Post("/api/auth/unified/contact/bind/send-code", h.ClawUnifiedContactBindSendCode)
+	r.Post("/api/auth/unified/contact/bind/confirm", h.ClawUnifiedContactBindConfirm)
+	r.Get("/api/auth/unified/store/public", h.ClawUnifiedStorePublic)
+	r.Get("/api/auth/unified/store", h.ClawUnifiedStore)
+	r.Post("/api/auth/unified/store/checkout", h.ClawUnifiedStoreCheckout)
+	r.Post("/api/auth/unified/store/topups", h.ClawUnifiedStoreTopup)
+	r.Get("/api/auth/unified/store/topups/{id}", h.ClawUnifiedStoreTopupStatus)
+	r.Get("/api/auth/unified/store/activity", h.ClawUnifiedStoreActivity)
 	// 微信小程序手机号登录。与 /api/login 同级公开：微信登录发生在「还没有任何
 	// 凭据」的时刻，走不了融云 command 通道（那条通道要求已连 IM，未登录连不上，
 	// 会死锁到 10s 超时报「融云连接失败」）。业务逻辑与 command 通道共用
@@ -1761,7 +1776,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	r.Post("/api/wechat/login", h.ClawWeChatLogin)
 	// 默认头像：embed 进二进制的公开静态资源（注册/节点绑定时写进融云资料）。
 	handler.ServeClawStaticAssets(r)
-	// 入站 MCP（Streamable HTTP）：犇马 / SuperWagie 内嵌 opencode 调虾说一气。
+	// 入站 MCP（Streamable HTTP）：犇马 / SuperWagie 内嵌 opencode 调虾说。
 	// 鉴权与 C 端扁平 REST 同源（Bearer = claw_im_users.rongcloud_token），
 	// 权限口径也复用同一套检查。见 internal/handler/claw_mcp.go 顶部。
 	r.Post("/mcp", h.ClawMCPPost)
@@ -1769,7 +1784,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	r.Delete("/mcp", h.ClawMCPDelete)
 
 	// 外部应用接入（P2，犇马 / SuperWagie）：应用级凭据 X-App-Id / X-App-Secret，
-	// **不是**用户 Bearer —— 这两条正好发生在用户还没有虾说一气 token 之前。
+	// **不是**用户 Bearer —— 这两条正好发生在用户还没有虾说 token 之前。
 	// 见 internal/handler/claw_app_access.go 顶部。
 	r.Post("/api/claw/app/session/init", h.ClawAppInitSession)
 	r.Post("/api/claw/app/web-login-ticket", h.ClawAppWebLoginTicket)
@@ -1810,8 +1825,10 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	// 配额与半成品列表（讨论组引导式创建与配额）：C 端预检 / 会话列表合并。
 	r.Get("/api/quota/me", h.ClawGetMyQuota)
 	r.Get("/api/my/discussions", h.ClawListMyDiscussions)
+	// 公开的套餐配置（后台按套餐维护的说明、额度与主推排序），前台套餐卡片读取。
+	r.Get("/api/claw/plans", h.ClawPublicListPlans)
 
-	// AgentsBB admin (虾说一气后台) compatibility API — /api/admin/*
+	// AgentsBB admin (虾说后台) compatibility API — /api/admin/*
 	r.Post("/api/admin/auth/login", h.ClawAdminLogin)
 	r.Post("/api/admin/auth/refresh", h.ClawAdminRefresh)
 	r.Post("/api/admin/auth/logout", h.ClawAdminLogout)
@@ -1831,6 +1848,10 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	// 之前这一层只能在代码里改常量，运营侧完全无法调整 3/5/1。
 	r.Get("/api/admin/quota/default-plan", h.ClawAdminGetDefaultQuotaPlan)
 	r.Put("/api/admin/quota/default-plan", h.ClawAdminPutDefaultQuotaPlan)
+	// 套餐配置（每个套餐的说明、设备数、圆桌角色数、讨论组/群/聊天室上限、主推与排序）。
+	r.Get("/api/admin/plans", h.ClawAdminListPlans)
+	r.Post("/api/admin/plans", h.ClawAdminCreatePlan)
+	r.Put("/api/admin/plans/{id}", h.ClawAdminUpdatePlan)
 	r.Get("/api/admin/stats", h.ClawAdminStats)
 	r.Get("/api/admin/audit-logs", h.ClawAdminAuditLogs)
 	r.Get("/api/admin/system/config", h.ClawAdminSystemConfigList)

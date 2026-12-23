@@ -239,6 +239,39 @@ func (h *Handler) ClawBenmaAssertLogin(w http.ResponseWriter, r *http.Request) {
 	h.unifiedLoginRedirect(w, r, claims.Sub, claims.Name, claims.Email)
 }
 
+// clawRequireClawUserOrAssertion 解析请求身份：带 X-Benma-Assertion 头时
+// 走犇马本地 service 签的断言（与 /auth/benma/assert 同源：验签 + exp +
+// nonce 去重，用户经 clawAppEnsureUser 映射到同一个虾说账号）；否则回落
+// Bearer 登录态（web 页面）。供配对授权页在犇马面板内直接使用。
+func (h *Handler) clawRequireClawUserOrAssertion(w http.ResponseWriter, r *http.Request) (string, bool) {
+	assertion := strings.TrimSpace(r.Header.Get("X-Benma-Assertion"))
+	if assertion == "" {
+		return h.clawRequireClawUser(w, r)
+	}
+	now := time.Now()
+	claims, err := verifyBenmaAssertion(benmaAssertSecret(), assertion, now)
+	if err != nil {
+		slog.Warn("claw: benma assertion rejected", "error", err)
+		clawJSON(w, 401, 401, "身份断言无效", nil)
+		return "", false
+	}
+	if claims.Nonce == "" || unifiedNonceSeen("benma-pair:"+claims.Nonce, time.Unix(claims.Exp, 0), now) {
+		clawJSON(w, 401, 401, "身份断言已失效，请重试", nil)
+		return "", false
+	}
+	user, err := h.clawAppEnsureUser(r.Context(), unifiedAppID, claims.Sub, claims.Name, "")
+	if err != nil {
+		slog.Error("claw: ensure user from benma assertion", "error", err)
+		clawJSON(w, 500, 500, "账号初始化失败", nil)
+		return "", false
+	}
+	if user.Status != "active" {
+		clawJSON(w, 403, 403, "账号已停用", nil)
+		return "", false
+	}
+	return user.UserID, true
+}
+
 // ==========================================================================
 // 方案 B：标准 OIDC（授权码 + PKCE S256 + JWKS 验签）
 // ==========================================================================
@@ -515,20 +548,46 @@ func unihubDeviceUserID(accessToken string) (string, error) {
 	return out.User.ID, nil
 }
 
-// unihubDevicePost 调 unihub Device API 的 POST 接口，回传原始 JSON 与状态码。
 // clawUnifiedRongToken 为目标本地用户取融云 token：优先复用库内已存值（多端
 // 共享登录态）；缺失才向融云申请并回写。
-// 融云接口偶发超时/5xx（曾出现「登录成功，但获取IM Token失败」的瞬时失败）：
-// 单次请求加 8s 超时，失败重试一次，且把真实错误写日志（clawResolveLoginToken
-// 会静默吞掉 mint 错误，线上无从排查）。getToken 对同一 userId 幂等，重试安全。
-func (h *Handler) clawUnifiedRongToken(ctx context.Context, user clawAppUser) string {
+// 融云接口偶发超时/5xx 时单次请求加 8s 超时、重试一次。若融云明确返回
+// 「user is logout.」（该 userId 已被注销，常见于管理员删除账号之后再次登录），
+// 重试同一 id 没有意义：为该外部身份换发下一代本地 user_id（=新融云 userId）
+// 并迁移映射，再用新 id 取 token。返回的 user 可能是换发后的新用户。
+func (h *Handler) clawUnifiedRongToken(ctx context.Context, user clawAppUser) (clawAppUser, string) {
 	if existing := strings.TrimSpace(user.RCToken); existing != "" {
-		return existing
+		return user, existing
 	}
+	token, err := h.mintClawUnifiedRongToken(ctx, user)
+	if token != "" {
+		user.RCToken = token
+		return user, token
+	}
+	if errors.Is(err, errClawRongUserDeactivated) {
+		rotated, rErr := h.rotateClawUserAfterDeactivatedIM(ctx, user)
+		if rErr != nil {
+			slog.Error("unified login: rotate user id after rongcloud deactivation failed", "userId", user.UserID, "error", rErr)
+			return user, ""
+		}
+		slog.Warn("unified login: rotated user id for deactivated rongcloud account",
+			"oldUserId", user.UserID, "newUserId", rotated.UserID)
+		token, err = h.mintClawUnifiedRongToken(ctx, rotated)
+		if token != "" {
+			rotated.RCToken = token
+			return rotated, token
+		}
+		return rotated, ""
+	}
+	return user, ""
+}
+
+// mintClawUnifiedRongToken 单次取 token（含瞬时失败重试）；错误原样返回给
+// clawUnifiedRongToken 判断是否需要换发 userId。
+func (h *Handler) mintClawUnifiedRongToken(ctx context.Context, user clawAppUser) (string, error) {
 	rc := h.clawRong(ctx)
 	if rc == nil {
 		slog.Warn("unified login: rongcloud not configured", "userId", user.UserID)
-		return ""
+		return "", errors.New("rongcloud not configured")
 	}
 	name := clawRongDisplayName(user.Nickname, user.Username)
 	var lastErr error
@@ -541,16 +600,19 @@ func (h *Handler) clawUnifiedRongToken(ctx context.Context, user clawAppUser) st
 			if _, dbErr := h.DB.Exec(ctx, "UPDATE claw_im_users SET rongcloud_token=$1 WHERE user_id=$2", token, user.UserID); dbErr != nil {
 				slog.Warn("unified login: persist rongcloud token failed", "userId", user.UserID, "error", dbErr)
 			}
-			return token
+			return token, nil
 		}
 		if err == nil {
 			err = errors.New("rongcloud returned empty token")
 		}
 		lastErr = err
 		slog.Warn("unified login: mint rongcloud token failed", "userId", user.UserID, "attempt", attempt, "error", err)
+		if errors.Is(err, errClawRongUserDeactivated) {
+			break
+		}
 	}
 	slog.Error("unified login: rongcloud token unavailable after retries", "userId", user.UserID, "error", lastErr)
-	return ""
+	return "", lastErr
 }
 
 // unihubDevicePost 调 unihub Device API 的 POST 接口，回传原始 JSON 与状态码。
@@ -589,10 +651,16 @@ func clawRawJSON(w http.ResponseWriter, status int, raw []byte) {
 			delete(m, "error")
 		}
 	}
-	if message == "" && status != http.StatusOK {
+	code := status
+	if status >= http.StatusOK && status < http.StatusMultipleChoices {
+		// 2xx 一律按成功业务码 200 返回：unihub 的 checkout 等接口会返回 201 Created，
+		// 前端统一以 envelope.code === 200 判成功，直接透传 201 会被误判成失败。
+		code = http.StatusOK
+		message = ""
+	} else if message == "" {
 		message = "request_failed"
 	}
-	clawJSON(w, status, status, message, data)
+	clawJSON(w, status, code, message, data)
 }
 
 // ClawUnifiedRegisterStart POST /api/auth/unified/register/send
@@ -699,41 +767,21 @@ func (h *Handler) ClawUnifiedRegisterVerify(w http.ResponseWriter, r *http.Reque
 		clawRawJSON(w, status, raw)
 		return
 	}
-	accessToken, err := unihubAccessTokenFromResponse(appID, raw)
+	outcome, err := parseUnihubAuthOutcome(raw)
 	if err != nil {
 		slog.Warn("unified register: unexpected verify response", "error", err)
 		clawJSON(w, 502, 502, "注册失败，请稍后重试", nil)
 		return
 	}
-	unihubUserID, err := unihubDeviceUserID(accessToken)
-	if err != nil {
-		slog.Warn("unified register: session lookup", "error", err)
+	switch outcome.Status {
+	case "issued":
+		h.completeUnifiedDeviceLogin(w, r, outcome.AccessToken, nil, nil)
+	case "account_required":
+		respondUnifiedAccountChoice(w, outcome)
+	default:
+		slog.Warn("unified register: unexpected verify status", "status", outcome.Status)
 		clawJSON(w, 502, 502, "注册失败，请稍后重试", nil)
-		return
 	}
-	ctx := r.Context()
-	user, err := h.clawAppEnsureUser(ctx, unifiedAppID, unihubUserID, "", "")
-	if err != nil {
-		slog.Error("unified register: ensure user", "unihubUserID", unihubUserID, "error", err)
-		clawJSON(w, 500, 500, "注册失败，请稍后重试", nil)
-		return
-	}
-	if user.Status != "active" {
-		clawJSON(w, 403, 403, "账户已被禁用", nil)
-		return
-	}
-	token := h.clawUnifiedRongToken(ctx, user)
-	if token == "" {
-		clawJSON(w, 500, 500, "注册成功，但获取IM Token失败", nil)
-		return
-	}
-	clawJSON(w, 200, 200, "注册成功", map[string]interface{}{
-		"username":    user.Username,
-		"nickname":    user.Nickname,
-		"portraitUri": user.PortraitURI,
-		"token":       token,
-		"userId":      user.UserID,
-	})
 }
 
 // ---- 验证码登录：手机号在 unihub 侧只开了验证码（密码登录已放开，但保留
@@ -805,41 +853,21 @@ func (h *Handler) ClawUnifiedCodeLogin(w http.ResponseWriter, r *http.Request) {
 		clawRawJSON(w, status, raw)
 		return
 	}
-	accessToken, err := unihubAccessTokenFromResponse(appID, raw)
+	outcome, err := parseUnihubAuthOutcome(raw)
 	if err != nil {
 		slog.Warn("unified code login: unexpected verify response", "error", err)
 		clawJSON(w, 502, 502, "登录失败，请稍后重试", nil)
 		return
 	}
-	unihubUserID, err := unihubDeviceUserID(accessToken)
-	if err != nil {
-		slog.Warn("unified code login: session lookup", "error", err)
+	switch outcome.Status {
+	case "issued":
+		h.completeUnifiedDeviceLogin(w, r, outcome.AccessToken, nil, nil)
+	case "account_required":
+		respondUnifiedAccountChoice(w, outcome)
+	default:
+		slog.Warn("unified code login: unexpected verify status", "status", outcome.Status)
 		clawJSON(w, 502, 502, "登录失败，请稍后重试", nil)
-		return
 	}
-	ctx := r.Context()
-	user, err := h.clawAppEnsureUser(ctx, unifiedAppID, unihubUserID, "", "")
-	if err != nil {
-		slog.Error("unified code login: ensure user", "unihubUserID", unihubUserID, "error", err)
-		clawJSON(w, 500, 500, "登录失败，请稍后重试", nil)
-		return
-	}
-	if user.Status != "active" {
-		clawJSON(w, 403, 403, "账户已被禁用", nil)
-		return
-	}
-	token := h.clawUnifiedRongToken(ctx, user)
-	if token == "" {
-		clawJSON(w, 500, 500, "登录成功，但获取IM Token失败", nil)
-		return
-	}
-	clawJSON(w, 200, 200, "登录成功", map[string]interface{}{
-		"username":    user.Username,
-		"nickname":    user.Nickname,
-		"portraitUri": user.PortraitURI,
-		"token":       token,
-		"userId":      user.UserID,
-	})
 }
 
 func isAllDigits(s string) bool {
@@ -1205,7 +1233,7 @@ func (h *Handler) ClawUnifiedLogin(w http.ResponseWriter, r *http.Request) {
 		clawJSON(w, 503, 503, "统一登录未配置", nil)
 		return
 	}
-	unihubUserID, err := unihubDeviceLogin(appID, identifier, req.Password)
+	outcome, err := unihubDeviceLoginOutcome(appID, identifier, req.Password)
 	if err != nil {
 		// 认证失败统一报「账号或密码错误」，不区分 unihub 侧的具体原因，
 		// 避免向调用方泄露平台内部状态。
@@ -1213,28 +1241,23 @@ func (h *Handler) ClawUnifiedLogin(w http.ResponseWriter, r *http.Request) {
 		clawJSON(w, 401, 401, "账号或密码错误", nil)
 		return
 	}
-	ctx := r.Context()
-	user, err := h.clawAppEnsureUser(ctx, unifiedAppID, unihubUserID, "", "")
-	if err != nil {
-		slog.Error("unified login: ensure user", "unihubUserID", unihubUserID, "error", err)
-		clawJSON(w, 500, 500, "登录失败，请稍后重试", nil)
-		return
+	switch outcome.Status {
+	case "issued":
+		h.completeUnifiedDeviceLogin(w, r, outcome.AccessToken, nil, nil)
+	case "account_required":
+		// 多账户（个人 + 企业）：密码登录阶段顺手为全部身份预取设备令牌，
+		// authorizationId 用一次性事务号承载预取令牌；前端选择后调 authorize
+		// 完成登录，之后切换身份可直接复用令牌实现一键切换。
+		accounts := normalizeUnihubAccounts(outcome.Accounts)
+		if tokens, ok := prefetchUnifiedAccountTokens(appID, identifier, req.Password, outcome, accounts); ok {
+			if txnID, err := putUnifiedPendingLogin(accounts, tokens); err == nil {
+				respondUnifiedAccountChoiceWithAuthID(w, outcome, txnID)
+				return
+			}
+		}
+		respondUnifiedAccountChoice(w, outcome)
+	default:
+		slog.Warn("unified login: unexpected auth status", "status", outcome.Status)
+		clawJSON(w, 401, 401, "账号或密码错误", nil)
 	}
-	if user.Status != "active" {
-		clawJSON(w, 403, 403, "账户已被禁用", nil)
-		return
-	}
-	// 与 /api/login 同口径：复用库内融云 token（多端共享登录态），缺失才 mint。
-	token := h.clawUnifiedRongToken(ctx, user)
-	if token == "" {
-		clawJSON(w, 500, 500, "登录成功，但获取IM Token失败", nil)
-		return
-	}
-	clawJSON(w, 200, 200, "登录成功", map[string]interface{}{
-		"username":    user.Username,
-		"nickname":    user.Nickname,
-		"portraitUri": user.PortraitURI,
-		"token":       token,
-		"userId":      user.UserID,
-	})
 }
