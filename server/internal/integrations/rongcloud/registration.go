@@ -33,6 +33,10 @@ type ChannelDeps struct {
 	RouteResolver func(ctx context.Context, rcID string) DeliveryRoute
 	// UnifiedAccount mirrors CLAW_UNIFIED_ACCOUNT for handler-side projections.
 	UnifiedAccount bool
+	// AgentMessages brokers cross-agent requests/replies (unified-account
+	// RC:TxtMsg envelopes). HTTP starts/status-polls; the channel binds the
+	// sender and claims agent_reply webhooks. Nil disables the feature.
+	AgentMessages *AgentMessageBroker
 	// GroupMirror supplies the database side of the `service=group` commands
 	// (the RongCloud group APIs live in this package, the tables in the HTTP
 	// layer). Nil disables the group commands.
@@ -119,6 +123,12 @@ func newRongCloudFactory(deps ChannelDeps) channel.Factory {
 				return client.sendPrivateMessage(ctx, systemNodeID, delivery.ToUserID, delivery.ObjectName, delivery.Content)
 			})
 		}
+		if deps.AgentMessages != nil {
+			systemNodeID := creds.SystemNodeID
+			deps.AgentMessages.BindSender(func(ctx context.Context, toUserID, content string) (string, error) {
+				return client.sendPrivateMessage(ctx, systemNodeID, toUserID, objectNameText, content)
+			})
+		}
 		var discussionRuntime *discussionRuntime
 		if deps.DiscussionRepository != nil {
 			discussionRuntime = newDiscussionRuntime(deps.Queries, deps.DiscussionRepository, client, creds.SystemNodeID, logger)
@@ -203,6 +213,7 @@ func newRongCloudFactory(deps ChannelDeps) channel.Factory {
 			handler:           cfg.Handler,
 			opsChat:           deps.OpsChat,
 			chatroomInterject: chatroomInterject,
+			agentMessages:     deps.AgentMessages,
 			logger:            logger,
 		}, nil
 	}

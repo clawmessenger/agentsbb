@@ -402,6 +402,9 @@ type Handler struct {
 	// OpsChat 是管理端「运维对话」的服务端代理：HTTP 侧发起/轮询，融云 webhook
 	// 侧认领设备回包。与 RongCloudNodeRequests 一样通过 ChannelDeps 共享实例。
 	OpsChat *rongcloud.OpsChatBroker
+	// AgentMessages brokers cross-agent request/reply messages between bound
+	// agents. HTTP side starts/polls, webhook side claims replies.
+	AgentMessages *rongcloud.AgentMessageBroker
 	// RongCloudDiscussionRepo 是 P2 的圆桌仓库层，C 端扁平 REST（P4）读它。
 	// 与 RongCloudDiscussion（旧固定轮流链路）并存：旧链路 P6 后退役。
 	RongCloudDiscussionRepo *rongcloud.DiscussionRepository
