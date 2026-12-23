@@ -118,6 +118,15 @@ func TestAgentMessageBrokerStartAndAcceptReply(t *testing.T) {
 	if rec.Status != AgentMessageStatusPending || sentTo != "user-xiao" || sentContent != envelope {
 		t.Fatalf("start rec=%+v sentTo=%q", rec, sentTo)
 	}
+	// The RongCloud webhook echoes the server-published agent_request back to
+	// us; it must be swallowed before the generic inbound/channel pipeline so
+	// it never becomes a user chat message or history row.
+	if !b.Accept(NormalizedMessage{ObjectName: objectNameText, FromUserID: "system", Content: envelope}) {
+		t.Fatal("outbound agent_request echo was not swallowed")
+	}
+	if got, _ := b.Get("amt_1"); got.Status != AgentMessageStatusPending {
+		t.Fatalf("request echo settled the request: %+v", got)
+	}
 
 	// Wrong sender or bad signature must not settle the request.
 	if !b.Accept(NormalizedMessage{ObjectName: objectNameText, FromUserID: "other-user", Content: signedReplyEnvelope(t, "amt_1", "spoof", "", "codex-actual", "opencode-sess", "secret-1")}) {

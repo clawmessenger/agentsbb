@@ -196,7 +196,16 @@ func (b *AgentMessageBroker) Accept(msg NormalizedMessage) bool {
 		return false
 	}
 	env, err := DecodeAgentMessageEnvelope(msg.Content)
-	if err != nil || env == nil || env.Kind != AgentMessageKindReply {
+	if err != nil || env == nil {
+		return false
+	}
+	if env.Kind == AgentMessageKindRequest {
+		// RongCloud echoes server-published messages back to the webhook.
+		// Swallow the agent_request copy so the generic channel pipeline never
+		// treats it as a human message (and never writes it into chat history).
+		return strings.TrimSpace(env.Auth) != ""
+	}
+	if env.Kind != AgentMessageKindReply {
 		return false
 	}
 	if strings.TrimSpace(env.RequestID) == "" {
