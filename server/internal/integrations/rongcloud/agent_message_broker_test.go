@@ -89,6 +89,13 @@ func TestBuildAgentMessageRequestEnvelopeSignsAndRoutes(t *testing.T) {
 	}
 }
 
+func TestAgentPeerAuthSignatureVectorSharedWithCLI(t *testing.T) {
+	const want = "6363569a06bf26989a1b433aa2b90d19df9763f8edd1f6c1e6804921fcfc5860"
+	if got := SignAgentPeerAuth("secret-1", "node-src", "node-dst", "owner-cui", 1893456000); got != want {
+		t.Fatalf("peer auth signature = %s, want %s", got, want)
+	}
+}
+
 func TestAgentMessageBrokerStartAndAcceptReply(t *testing.T) {
 	b := NewAgentMessageBroker(nil)
 	now := time.Unix(1700000000, 0)

@@ -1693,10 +1693,11 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	// 10s 轮询里带回 version 与 upgrade 意图），这里只负责「下载到一半/校验失败/
 	// 已在重启」这些阶段跃迁 —— 它们不可能等到下一个轮询周期才说。
 	r.Post("/api/claw/device/upgrade/report", h.ClawDeviceUpgradeReport)
-	// Agent-to-agent messaging: a bound agent sends a message to another
-	// agent's node and polls for its reply (device credential auth).
-	r.Post("/api/claw/agent-messages", h.ClawAgentMessageSend)
-	r.Post("/api/claw/agent-messages/status", h.ClawAgentMessageStatus)
+	// Agent-to-agent route lookup: returns the target agent's shared-account
+	// RongCloud route and a short-lived peer auth token. Message content is
+	// sent/received directly between CLI runtimes and never passes through the
+	// server.
+	r.Post("/api/claw/agent-messages/route", h.ClawAgentMessageRoute)
 	// 升级资产的服务端中转（设备直连 GitHub 失败时的回退）。公开路由：设备手里
 	// 只有设备凭据，而它拉的是公开 release 资产；鉴权靠短期 token，见
 	// upgrade_download.go。

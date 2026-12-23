@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
@@ -69,6 +70,22 @@ func VerifyAgentMessageSignature(e *AgentMessageEnvelope, secret string) bool {
 	}
 	expected := SignAgentMessageEnvelope(*e, secret)
 	return hmac.Equal([]byte(expected), []byte(strings.ToLower(strings.TrimSpace(e.Auth))))
+}
+
+// AgentPeerAuthPayload is the canonical string for a short-lived peer
+// capability token. The server signs it with the target node's device secret
+// when a source agent resolves a route; the target CLI verifies it locally
+// before executing a direct CLI-to-CLI agent_request.
+func AgentPeerAuthPayload(sourceNodeID, targetNodeID, sourceTransportID string, expiresAt int64) string {
+	return strings.Join([]string{
+		"peer_auth", sourceNodeID, targetNodeID, sourceTransportID, strconv.FormatInt(expiresAt, 10),
+	}, "\n")
+}
+
+func SignAgentPeerAuth(secret, sourceNodeID, targetNodeID, sourceTransportID string, expiresAt int64) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	_, _ = mac.Write([]byte(AgentPeerAuthPayload(sourceNodeID, targetNodeID, sourceTransportID, expiresAt)))
+	return hex.EncodeToString(mac.Sum(nil))
 }
 
 func DecodeAgentMessageEnvelope(raw string) (*AgentMessageEnvelope, error) {
