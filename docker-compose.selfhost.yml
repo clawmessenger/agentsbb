@@ -216,6 +216,16 @@ services:
       # (bot_token_encrypted), so this single deployment-wide key is all
       # the operator needs to set here.
       MULTICA_TELEGRAM_SECRET_KEY: ${MULTICA_TELEGRAM_SECRET_KEY:-}
+      # RongCloud integration. MULTICA_RONGCLOUD_SECRET_KEY is the opt-in:
+      # unset = integration disabled. It encrypts per-installation
+      # channel_installation secrets at rest.
+      MULTICA_RONGCLOUD_SECRET_KEY: ${MULTICA_RONGCLOUD_SECRET_KEY:-}
+      # UniHub unified login (see .env.example for the contract).
+      UNIHUB_APP_ID: ${UNIHUB_APP_ID:-}
+      UNIHUB_CLIENT_SECRET: ${UNIHUB_CLIENT_SECRET:-}
+      UNIHUB_OIDC_REDIRECT_URI: ${UNIHUB_OIDC_REDIRECT_URI:-}
+      UNIHUB_EXCHANGE_URL: ${UNIHUB_EXCHANGE_URL:-}
+      UNIHUB_LOGIN_URL: ${UNIHUB_LOGIN_URL:-}
     restart: unless-stopped
 
   frontend:

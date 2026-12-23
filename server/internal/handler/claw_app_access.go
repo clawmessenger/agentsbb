@@ -115,6 +115,8 @@ func clawAppUserID(appID, externalUserID string) string {
 
 // ClawAppInitSession POST /api/claw/app/session/init
 func (h *Handler) ClawAppInitSession(w http.ResponseWriter, r *http.Request) {
+	// Tokens must never be cached by intermediaries or browser caches.
+	w.Header().Set("Cache-Control", "no-store")
 	ctx := r.Context()
 	client, err := h.clawAppAuth(r)
 	if err != nil {
@@ -144,11 +146,20 @@ func (h *Handler) ClawAppInitSession(w http.ResponseWriter, r *http.Request) {
 		clawJSON(w, 400, 400, "displayName 不超过 64 字", nil)
 		return
 	}
+	avatarURL := strings.TrimSpace(req.AvatarURL)
+	if len(avatarURL) > 2048 {
+		clawJSON(w, 400, 400, "avatarUrl 不超过 2048 字符", nil)
+		return
+	}
 
-	created, err := h.clawAppEnsureUser(ctx, client.AppID, externalUserID, displayName, strings.TrimSpace(req.AvatarURL))
+	created, err := h.clawAppEnsureUser(ctx, client.AppID, externalUserID, displayName, avatarURL)
 	if err != nil {
 		slog.Error("claw: app session init failed", "appId", client.AppID, "error", err)
 		clawJSON(w, 500, 500, "初始化用户失败", nil)
+		return
+	}
+	if created.Status != "active" {
+		clawJSON(w, 403, 403, "账号已被禁用", nil)
 		return
 	}
 
@@ -178,6 +189,8 @@ func (h *Handler) ClawAppInitSession(w http.ResponseWriter, r *http.Request) {
 // 被确认过」，已有的 exchange 接口拿到它就走完登录，不需要为犇马另写一条兑换链路
 // （多一条兑换链路 = 多一份「一次性」与过期语义要维护）。
 func (h *Handler) ClawAppWebLoginTicket(w http.ResponseWriter, r *http.Request) {
+	// Tickets are bearer-like credentials; never allow caches to store them.
+	w.Header().Set("Cache-Control", "no-store")
 	ctx := r.Context()
 	client, err := h.clawAppAuth(r)
 	if err != nil {
@@ -334,14 +347,42 @@ func (h *Handler) clawAppEnsureUser(ctx context.Context, appID, externalUserID, 
 }
 
 // clawAppMintToken 复用库内存量 token（与登录同一策略，见 clawResolveLoginToken）；
-// 缺失时才向融云申请并回写。
+// 缺失时才向融云申请并回写。空 token 走事务级 advisory lock（按 userID 派生固定
+// key，释放由事务结束保证）：跨副本同用户首次 init 串行，锁内复查已回写则直接复用，
+// 避免并发重复 mint / 返回不同 token。
 func (h *Handler) clawAppMintToken(ctx context.Context, userID, nickname, username, portrait string) (string, error) {
+	// Fast path: most calls already have a token; no transaction/lock needed.
 	var stored string
 	if err := h.DB.QueryRow(ctx,
 		"SELECT COALESCE(rongcloud_token,'') FROM claw_im_users WHERE user_id=$1", userID,
 	).Scan(&stored); err != nil {
 		return "", err
 	}
+	if existing := strings.TrimSpace(stored); existing != "" {
+		return existing, nil
+	}
+	if h.TxStarter == nil {
+		return "", errors.New("database not configured")
+	}
+
+	tx, err := h.TxStarter.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx,
+		"SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+		"claw_app_mint_token:"+userID,
+	); err != nil {
+		return "", err
+	}
+	if err := tx.QueryRow(ctx,
+		"SELECT COALESCE(rongcloud_token,'') FROM claw_im_users WHERE user_id=$1", userID,
+	).Scan(&stored); err != nil {
+		return "", err
+	}
+
 	var mintErr error
 	token, minted := clawResolveLoginToken(stored, func() (string, error) {
 		rc := h.clawRong(ctx)
@@ -358,11 +399,14 @@ func (h *Handler) clawAppMintToken(ctx context.Context, userID, nickname, userna
 		return "", errors.New("empty token")
 	}
 	if minted {
-		if _, err := h.DB.Exec(ctx,
+		if _, err := tx.Exec(ctx,
 			"UPDATE claw_im_users SET rongcloud_token=$1 WHERE user_id=$2", token, userID,
 		); err != nil {
 			return "", err
 		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return "", err
 	}
 	return token, nil
 }
