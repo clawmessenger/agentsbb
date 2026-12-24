@@ -1698,6 +1698,8 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	// sent/received directly between CLI runtimes and never passes through the
 	// server.
 	r.Post("/api/claw/agent-messages/route", h.ClawAgentMessageRoute)
+	r.Post("/api/claw/agent-messages", h.ClawAgentMessageSend)
+	r.Post("/api/claw/agent-messages/status", h.ClawAgentMessageStatus)
 	// 升级资产的服务端中转（设备直连 GitHub 失败时的回退）。公开路由：设备手里
 	// 只有设备凭据，而它拉的是公开 release 资产；鉴权靠短期 token，见
 	// upgrade_download.go。
