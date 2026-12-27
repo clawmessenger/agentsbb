@@ -147,8 +147,10 @@ func (s *Server) handleInitialize(ctx context.Context, userID string, req Reques
 			"tools": map[string]any{"listChanged": false},
 		},
 		"serverInfo": s.ServerInfo(),
-		"instructions": "agentsbb（虾说一气）MCP：查询与驱动多 agent 圆桌讨论。" +
-			"先用 list_chatrooms 找到可操作的聊天室，再 list_discussions / start_discussion。" +
+		"instructions": "agentsbb（虾说一气）MCP：可以和 AgentsBB 用户智能体对话，也可以查询与驱动多 agent 圆桌讨论。" +
+			"和智能体对话：先 get_current_user 确认身份，再 list_agent_contacts 获取可对话联系人及 nodeId/agentTargetId，" +
+			"然后用 send_agent_message 发消息；返回 status=pending 时用 get_agent_message_status 按 requestId 继续等待，" +
+			"同一对话复用返回的 conversationId。圆桌讨论：list_chatrooms → list_discussions → get_discussion / get_discussion_events；" +
 			"状态机：configuring → planning → running → summarizing → awaiting_user → synthesizing → completed，任意阶段可转 cancelled/failed。",
 	})
 	out.SessionID = id

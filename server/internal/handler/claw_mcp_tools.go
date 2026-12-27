@@ -37,7 +37,9 @@ func (h *Handler) clawMCPTools() []*mcp.Tool {
 		h.clawMCPToolGetRoundDocument(),
 	}
 	// P2 控制类：建组 / 确认开局 / 推进收尾（有副作用，见 claw_mcp_control_tools.go）。
-	return append(tools, h.clawMCPControlTools()...)
+	tools = append(tools, h.clawMCPControlTools()...)
+	// 外部 agent 平台接入：身份、联系人、跨智能体消息（见 claw_mcp_agent_tools.go）。
+	return append(tools, h.clawMCPAgentTools()...)
 }
 
 // ---- list_chatrooms ------------------------------------------------------

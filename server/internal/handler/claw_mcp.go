@@ -29,7 +29,7 @@ const (
 	clawMCPMaxBodyBytes = 1 << 20
 	// clawMCPServerVersion 是 initialize 回包里的 serverInfo.version。
 	// 不跟随二进制 commit：对调用方而言它是「工具契约版本」，不是构建号。
-	clawMCPServerVersion = "2026.11"
+	clawMCPServerVersion = "2026.12"
 )
 
 // InitClawMCP 构造协议实例与限流器。必须在 Handler 依赖装配完成后调用

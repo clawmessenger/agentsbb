@@ -29,6 +29,11 @@ func TestInitClawMCPRegistersTools(t *testing.T) {
 		"get_roundtable_setup",
 		"confirm_roundtable",
 		"control_discussion",
+		// 外部 agent 平台接入
+		"get_current_user",
+		"list_agent_contacts",
+		"send_agent_message",
+		"get_agent_message_status",
 	}
 	if len(names) != len(want) {
 		t.Fatalf("tool count = %d, want %d (%v)", len(names), len(want), names)
