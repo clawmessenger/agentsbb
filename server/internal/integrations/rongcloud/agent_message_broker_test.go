@@ -100,10 +100,15 @@ func TestAgentMessageBrokerStartAndAcceptReply(t *testing.T) {
 	b := NewAgentMessageBroker(nil)
 	now := time.Unix(1700000000, 0)
 	b.now = func() time.Time { return now }
-	var sentTo, sentContent string
-	b.BindSender(func(_ context.Context, toUserID, content string) (string, error) {
-		sentTo, sentContent = toUserID, content
+	var sentFrom, sentTo, sentContent string
+	b.BindSender(func(_ context.Context, fromUserID, toUserID, content string) (string, error) {
+		sentFrom, sentTo, sentContent = fromUserID, toUserID, content
 		return "msg-uid-1", nil
+	})
+	mirrorCalled := false
+	b.BindMirror(func(context.Context, string, string, string) (string, error) {
+		mirrorCalled = true
+		return "mirror-uid", nil
 	})
 	source := testAgentRoute("node-src", "machine-1", "opencode", "opencode_3300776275", "user-cui", "user-cui")
 	target := testAgentRoute("node-dst", "machine-2", "codex", "codex_3300776275", "user-xiao", "user-xiao")
@@ -122,13 +127,17 @@ func TestAgentMessageBrokerStartAndAcceptReply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rec.Status != AgentMessageStatusPending || sentTo != "user-xiao" || sentContent != envelope {
-		t.Fatalf("start rec=%+v sentTo=%q", rec, sentTo)
+	if rec.Status != AgentMessageStatusPending || sentFrom != "user-cui" || sentTo != "user-xiao" || sentContent != envelope {
+		t.Fatalf("start rec=%+v sentFrom=%q sentTo=%q", rec, sentFrom, sentTo)
 	}
-	// The RongCloud webhook echoes the server-published agent_request back to
-	// us; it must be swallowed before the generic inbound/channel pipeline so
-	// it never becomes a user chat message or history row.
-	if !b.Accept(NormalizedMessage{ObjectName: objectNameText, FromUserID: "system", Content: envelope}) {
+	if mirrorCalled {
+		t.Fatal("cross-owner request must not duplicate into a web mirror")
+	}
+	// The RongCloud webhook echoes the published agent_request back to us; it
+	// must be swallowed before the generic inbound pipeline so it is not treated
+	// as a human prompt. The original P2P message remains in RongCloud history
+	// for the web client.
+	if !b.Accept(context.Background(), NormalizedMessage{ObjectName: objectNameText, FromUserID: "user-cui", Content: envelope}) {
 		t.Fatal("outbound agent_request echo was not swallowed")
 	}
 	if got, _ := b.Get("amt_1"); got.Status != AgentMessageStatusPending {
@@ -136,13 +145,13 @@ func TestAgentMessageBrokerStartAndAcceptReply(t *testing.T) {
 	}
 
 	// Wrong sender or bad signature must not settle the request.
-	if !b.Accept(NormalizedMessage{ObjectName: objectNameText, FromUserID: "other-user", Content: signedReplyEnvelope(t, "amt_1", "spoof", "", "codex-actual", "opencode-sess", "secret-1")}) {
+	if !b.Accept(context.Background(), NormalizedMessage{ObjectName: objectNameText, FromUserID: "other-user", Content: signedReplyEnvelope(t, "amt_1", "spoof", "", "codex-actual", "opencode-sess", "secret-1")}) {
 		t.Fatal("agent_reply envelope should always be claimed (even when rejected)")
 	}
 	if got, _ := b.Get("amt_1"); got.Status != AgentMessageStatusPending {
 		t.Fatalf("spoofed reply settled the request: %+v", got)
 	}
-	if !b.Accept(NormalizedMessage{ObjectName: objectNameText, FromUserID: "user-xiao", Content: signedReplyEnvelope(t, "amt_1", "spoof", "", "codex-actual", "opencode-sess", "wrong-secret")}) {
+	if !b.Accept(context.Background(), NormalizedMessage{ObjectName: objectNameText, FromUserID: "user-xiao", Content: signedReplyEnvelope(t, "amt_1", "spoof", "", "codex-actual", "opencode-sess", "wrong-secret")}) {
 		t.Fatal("bad-signature agent_reply should be claimed")
 	}
 	if got, _ := b.Get("amt_1"); got.Status != AgentMessageStatusPending {
@@ -150,7 +159,7 @@ func TestAgentMessageBrokerStartAndAcceptReply(t *testing.T) {
 	}
 
 	// Real reply: verify correlation, content, actual session and reply session.
-	if !b.Accept(NormalizedMessage{ObjectName: objectNameText, FromUserID: "user-xiao", Content: signedReplyEnvelope(t, "amt_1", "hello from codex", "", "codex-actual-9", "opencode-sess", "secret-1")}) {
+	if !b.Accept(context.Background(), NormalizedMessage{ObjectName: objectNameText, FromUserID: "user-xiao", Content: signedReplyEnvelope(t, "amt_1", "hello from codex", "", "codex-actual-9", "opencode-sess", "secret-1")}) {
 		t.Fatal("valid agent_reply was not claimed")
 	}
 	got, ok := b.Get("amt_1")
@@ -161,7 +170,7 @@ func TestAgentMessageBrokerStartAndAcceptReply(t *testing.T) {
 		t.Fatalf("session fields = %+v", got)
 	}
 	// Duplicate delivery is swallowed and leaves the settled record untouched.
-	if !b.Accept(NormalizedMessage{ObjectName: objectNameText, FromUserID: "user-xiao", Content: signedReplyEnvelope(t, "amt_1", "duplicate", "", "codex-actual-9", "opencode-sess", "secret-1")}) {
+	if !b.Accept(context.Background(), NormalizedMessage{ObjectName: objectNameText, FromUserID: "user-xiao", Content: signedReplyEnvelope(t, "amt_1", "duplicate", "", "codex-actual-9", "opencode-sess", "secret-1")}) {
 		t.Fatal("duplicate agent_reply should be claimed")
 	}
 	if again, _ := b.Get("amt_1"); again.Reply != "hello from codex" {
@@ -179,7 +188,7 @@ func TestAgentMessageBrokerFailureReplyAndTimeout(t *testing.T) {
 	b := NewAgentMessageBroker(nil)
 	now := time.Unix(1700000000, 0)
 	b.now = func() time.Time { return now }
-	b.BindSender(func(context.Context, string, string) (string, error) { return "uid", nil })
+	b.BindSender(func(context.Context, string, string, string) (string, error) { return "uid", nil })
 	target := testAgentRoute("node-dst", "machine-2", "codex", "codex_3300776275", "user-xiao", "user-xiao")
 	for _, id := range []string{"amt_fail", "amt_timeout"} {
 		if _, err := b.Start(context.Background(), AgentMessageStartParams{
@@ -188,7 +197,7 @@ func TestAgentMessageBrokerFailureReplyAndTimeout(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if !b.Accept(NormalizedMessage{ObjectName: objectNameText, FromUserID: "user-xiao", Content: signedReplyEnvelope(t, "amt_fail", "", "指定的会话 missing 无法续接", "", "", "secret-1")}) {
+	if !b.Accept(context.Background(), NormalizedMessage{ObjectName: objectNameText, FromUserID: "user-xiao", Content: signedReplyEnvelope(t, "amt_fail", "", "指定的会话 missing 无法续接", "", "", "secret-1")}) {
 		t.Fatal("failure agent_reply was not claimed")
 	}
 	failed, _ := b.Get("amt_fail")
@@ -202,9 +211,70 @@ func TestAgentMessageBrokerFailureReplyAndTimeout(t *testing.T) {
 	}
 }
 
+func TestAgentMessageBrokerSameOwnerDeliversViaSystemAndMirrorsWebHistory(t *testing.T) {
+	b := NewAgentMessageBroker(nil)
+	now := time.Unix(1700000000, 0)
+	b.now = func() time.Time { return now }
+	ownerID := "app_unihub_owner"
+	var sentFrom, sentTo, mirroredFrom, mirroredTo, mirroredContent string
+	b.BindSender(func(_ context.Context, fromUserID, toUserID, _ string) (string, error) {
+		sentFrom, sentTo = fromUserID, toUserID
+		return "uid-self", nil
+	})
+	b.BindMirror(func(_ context.Context, fromUserID, toUserID, content string) (string, error) {
+		mirroredFrom, mirroredTo, mirroredContent = fromUserID, toUserID, content
+		return "mirror-self", nil
+	})
+	source := testAgentRoute("mcp:"+ownerID, "mcp", "Codex", "mcp:"+ownerID, ownerID, ownerID)
+	target := testAgentRoute("node-opencode", "2703355371", "opencode", "opencode_2703355371", ownerID, ownerID)
+	envelope, err := BuildAgentMessageRequestEnvelope(AgentMessageRequestEnvelopeParams{
+		RequestID: "amt_self", Source: source, Target: target, ReplySessionID: "conv-1",
+		Content: "hello", SignSecret: "secret",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Start(context.Background(), AgentMessageStartParams{
+		RequestID: "amt_self", SourceNodeID: source.NodeID, SourceRole: source, Target: target,
+		ReplySessionID: "conv-1", Envelope: envelope, SignKey: "secret", Timeout: time.Minute,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if sentFrom != "" || sentTo != ownerID {
+		t.Fatalf("same-owner delivery = %q -> %q, want system fallback -> %q", sentFrom, sentTo, ownerID)
+	}
+	if mirroredFrom != ownerID || mirroredTo != ownerID || mirroredContent != envelope {
+		t.Fatalf("request web mirror = %q -> %q, want shared self conversation %q", mirroredFrom, mirroredTo, ownerID)
+	}
+	mirroredContent = ""
+	reply := signedReplyEnvelope(t, "amt_self", "web visible reply", "", "opencode-session", "conv-1", "secret")
+	if !b.Accept(context.Background(), NormalizedMessage{ObjectName: objectNameText, FromUserID: ownerID, Content: reply}) {
+		t.Fatal("same-owner reply was not claimed")
+	}
+	got, _ := b.Get("amt_self")
+	if got.Status != AgentMessageStatusCompleted || got.Reply != "web visible reply" {
+		t.Fatalf("settled = %+v", got)
+	}
+	if mirroredFrom != ownerID || mirroredTo != ownerID || mirroredContent == "" {
+		t.Fatalf("reply web mirror = %q -> %q content=%q", mirroredFrom, mirroredTo, mirroredContent)
+	}
+	env, err := DecodeAgentMessageEnvelope(mirroredContent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if env.Kind != AgentMessageKindAgent || env.MachineID != target.MachineID || env.Agent != target.Agent ||
+		env.AgentTargetID != target.VirtualTargetID || env.Content != "web visible reply" ||
+		!strings.HasPrefix(env.RequestID, AgentMessageWebMirrorPrefix) {
+		t.Fatalf("web reply envelope = %+v", env)
+	}
+	if !b.Accept(context.Background(), NormalizedMessage{ObjectName: objectNameText, FromUserID: ownerID, Content: mirroredContent}) {
+		t.Fatal("web reply mirror echo was not swallowed")
+	}
+}
+
 func TestAgentMessageBrokerSendFailureSettlesFailed(t *testing.T) {
 	b := NewAgentMessageBroker(nil)
-	b.BindSender(func(context.Context, string, string) (string, error) { return "", errors.New("rongcloud down") })
+	b.BindSender(func(context.Context, string, string, string) (string, error) { return "", errors.New("rongcloud down") })
 	target := testAgentRoute("node-dst", "machine-2", "codex", "codex_3300776275", "user-xiao", "user-xiao")
 	if _, err := b.Start(context.Background(), AgentMessageStartParams{
 		RequestID: "amt_send_fail", SourceNodeID: "node-src", Target: target, Envelope: "{}", SignKey: "s", Timeout: time.Minute,

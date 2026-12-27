@@ -125,8 +125,18 @@ func newRongCloudFactory(deps ChannelDeps) channel.Factory {
 		}
 		if deps.AgentMessages != nil {
 			systemNodeID := creds.SystemNodeID
-			deps.AgentMessages.BindSender(func(ctx context.Context, toUserID, content string) (string, error) {
-				return client.sendPrivateMessage(ctx, systemNodeID, toUserID, objectNameText, content)
+			deps.AgentMessages.BindSender(func(ctx context.Context, fromUserID, toUserID, content string) (string, error) {
+				// Keep the request on the source owner's shared account so Web
+				// clients read it from the normal RongCloud P2P history. Legacy
+				// callers without a source transport keep the system-node fallback.
+				from := fromUserID
+				if from == "" {
+					from = systemNodeID
+				}
+				return client.sendPrivateMessage(ctx, from, toUserID, objectNameText, content)
+			})
+			deps.AgentMessages.BindMirror(func(ctx context.Context, fromUserID, toUserID, content string) (string, error) {
+				return client.sendPrivateMessage(ctx, fromUserID, toUserID, objectNameText, content)
 			})
 		}
 		var discussionRuntime *discussionRuntime

@@ -129,7 +129,7 @@ func (c *rongcloudChannel) handleWebhook(w http.ResponseWriter, r *http.Request)
 	// （下面 isStreamMessage 只认 RC:StreamMsg，会漏进通用分发器），也有
 	// RC:TxtMsg 全文兜底（会被当成一条新的用户消息，可能触发系统账号回声）。
 	// 没有在途请求时 Accept 一律返回 false，既有链路行为完全不变。
-	if c.agentMessages != nil && c.agentMessages.Accept(msg) {
+	if c.agentMessages != nil && c.agentMessages.Accept(r.Context(), msg) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}

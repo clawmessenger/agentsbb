@@ -50,6 +50,16 @@ func TestClawMCPAgentMessageSourceIsUserScoped(t *testing.T) {
 	}
 }
 
+func TestClawMCPAgentMessageRouteUsesCallerSharedAccount(t *testing.T) {
+	route := clawMCPAgentMessageRoute("u1", "Codex")
+	if route.NodeID != "mcp:u1" || route.VirtualTargetID != "mcp:u1" || route.MachineID != "mcp" || route.Agent != "Codex" {
+		t.Fatalf("virtual source route = %+v", route)
+	}
+	if route.TransportTargetID != "u1" || route.OwnerUserID != "u1" || !route.UnifiedAccount {
+		t.Fatalf("transport route = %+v, want caller shared account u1", route)
+	}
+}
+
 func TestClawMCPSanitizeSenderName(t *testing.T) {
 	cases := map[string]string{
 		"":                  "mcp",

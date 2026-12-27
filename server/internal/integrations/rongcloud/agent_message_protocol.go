@@ -17,13 +17,14 @@ import (
 
 // Agent-to-agent message protocol.
 //
-// One direction rides the existing unified-account RC:TxtMsg transport from
-// the server system node to the target agent's shared user account. The
-// envelope is signed with the target node's device credential secret, so a
-// device can verify that this is a server-brokered request rather than an
-// arbitrary RongCloud peer. The target agent answers by sending an
-// agent_reply envelope back to the system node; the server broker matches it
-// by requestId and returns the content to the waiting caller.
+// Both directions ride the existing unified-account RC:TxtMsg transport
+// between the source and target owners' shared accounts, matching the direct
+// CLI-to-CLI path. The request envelope is signed with the target node's
+// device credential secret, so a device can verify that this is an authorized
+// agent request rather than an arbitrary RongCloud peer. The target agent
+// answers with an agent_reply envelope back to the source shared account; the
+// server broker matches it by requestId and returns the content to the waiting
+// caller, while RongCloud retains the P2P exchange for the web chat history.
 //
 // Keep the signing string byte-for-byte in sync with the CLI's
 // server/internal/devicecli/envelope.SigningString.
@@ -31,6 +32,9 @@ import (
 const (
 	AgentMessageKindRequest = "agent_request"
 	AgentMessageKindReply   = "agent_reply"
+	AgentMessageKindAgent   = "agent"
+
+	AgentMessageWebMirrorPrefix = "mcpweb_"
 )
 
 type AgentMessageEnvelope struct {
@@ -262,6 +266,39 @@ func BuildAgentMessageRequestEnvelope(p AgentMessageRequestEnvelopeParams) (stri
 		Content:        p.Content,
 	}
 	env.Auth = SignAgentMessageEnvelope(env, p.SignSecret)
+	raw, err := json.Marshal(env)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+// BuildAgentMessageWebReplyEnvelope builds a display-only agent bubble for
+// the source owner's web history. KindAgent makes the web client render it as
+// an AI message; the mcpweb_ request id lets the server webhook swallow its
+// echo and keeps every device runtime from mistaking it for an instruction.
+func BuildAgentMessageWebReplyEnvelope(requestID string, target AgentMessageRoute, sourceTransportID, content string) (string, error) {
+	requestID = strings.TrimSpace(requestID)
+	content = strings.TrimSpace(content)
+	sourceTransportID = strings.TrimSpace(sourceTransportID)
+	if requestID == "" || content == "" || sourceTransportID == "" {
+		return "", errors.New("rongcloud: requestId, content and source transport are required")
+	}
+	if strings.TrimSpace(target.MachineID) == "" || strings.TrimSpace(target.Agent) == "" || strings.TrimSpace(target.VirtualTargetID) == "" {
+		return "", errors.New("rongcloud: target route is incomplete")
+	}
+	env := AgentMessageEnvelope{
+		Kind:          AgentMessageKindAgent,
+		RequestID:     AgentMessageWebMirrorPrefix + "reply_" + requestID,
+		MachineID:     target.MachineID,
+		Agent:         target.Agent,
+		TargetID:      sourceTransportID,
+		AgentTargetID: target.VirtualTargetID,
+		FromMachineID: target.MachineID,
+		FromAgent:     target.Agent,
+		FromTargetID:  target.VirtualTargetID,
+		Content:       content,
+	}
 	raw, err := json.Marshal(env)
 	if err != nil {
 		return "", err

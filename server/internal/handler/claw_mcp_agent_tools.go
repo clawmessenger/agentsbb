@@ -218,13 +218,7 @@ func (h *Handler) clawMCPToolSendAgentMessage() *mcp.Tool {
 			if !target.UnifiedAccount {
 				return mcp.CallResult{}, mcp.Errorf("target_unavailable", "目标智能体未启用单账号消息路由，暂时无法接收消息")
 			}
-			source := rongcloud.AgentMessageRoute{
-				NodeID:          clawMCPAgentMessageSource(userID),
-				MachineID:       "mcp",
-				Agent:           senderName,
-				VirtualTargetID: clawMCPAgentMessageSource(userID),
-				OwnerUserID:     userID,
-			}
+			source := clawMCPAgentMessageRoute(userID, senderName)
 			allowed, err := h.clawAgentMessageAuthorized(ctx, source, target)
 			if err != nil {
 				return mcp.CallResult{}, mcp.Errorf("query_failed", "校验智能体关系失败")
@@ -326,6 +320,23 @@ func (h *Handler) clawMCPToolGetAgentMessageStatus() *mcp.Tool {
 
 func clawMCPAgentMessageSource(userID string) string {
 	return "mcp:" + strings.TrimSpace(userID)
+}
+
+// clawMCPAgentMessageRoute keeps the MCP caller's virtual source identity for
+// audit/context while routing the actual RongCloud message through the caller's
+// shared account. That puts the request in the same P2P history the web client
+// loads for the target agent conversation.
+func clawMCPAgentMessageRoute(userID, senderName string) rongcloud.AgentMessageRoute {
+	sourceNodeID := clawMCPAgentMessageSource(userID)
+	return rongcloud.AgentMessageRoute{
+		NodeID:            sourceNodeID,
+		MachineID:         "mcp",
+		Agent:             senderName,
+		VirtualTargetID:   sourceNodeID,
+		TransportTargetID: strings.TrimSpace(userID),
+		OwnerUserID:       strings.TrimSpace(userID),
+		UnifiedAccount:    true,
+	}
 }
 
 // clawMCPSanitizeSenderName keeps senderName readable in the target agent's
