@@ -1786,9 +1786,12 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	r.Post("/api/wechat/login", h.ClawWeChatLogin)
 	// 默认头像：embed 进二进制的公开静态资源（注册/节点绑定时写进融云资料）。
 	handler.ServeClawStaticAssets(r)
-	// 入站 MCP（Streamable HTTP）：犇马 / SuperWagie 内嵌 opencode 调虾说。
-	// 鉴权与 C 端扁平 REST 同源（Bearer = claw_im_users.rongcloud_token），
-	// 权限口径也复用同一套检查。见 internal/handler/claw_mcp.go 顶部。
+	// 入站 MCP（Streamable HTTP）：外部 agent 平台调虾说。
+	// 鉴权优先使用 claw_mcp_tokens 的专用长期令牌（amcp_...），兼容旧
+	// rongcloud 登录 token；MCP 令牌不能登录 C 端 REST。权限口径复用 C 端检查。
+	// 见 internal/handler/claw_mcp.go 与 claw_mcp_token.go 顶部。
+	r.Post("/api/claw/mcp/token", h.ClawMCPToken)
+	r.Post("/api/claw/mcp/token/rotate", h.ClawMCPTokenRotate)
 	r.Post("/mcp", h.ClawMCPPost)
 	r.Get("/mcp", h.ClawMCPGet)
 	r.Delete("/mcp", h.ClawMCPDelete)
