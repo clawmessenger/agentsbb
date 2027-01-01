@@ -681,6 +681,7 @@ func (h *systemHandler) actionChatroomRemoveMember(ctx context.Context, cmd Comm
 		ChatroomID: room.ID,
 		MemberID:   pgtype.Text{String: memberID, Valid: true},
 	})
+	h.syncDiscussionRoleRemoval(ctx, rcID, memberID)
 	members, _ := h.loadMembers(ctx, room.ID)
 	return okResult(map[string]interface{}{"members": members})
 }
@@ -778,6 +779,9 @@ func (h *systemHandler) actionChatroomCreate(ctx context.Context, cmd CommandCon
 	}
 	if len(ordinary) < 1 || len(ordinary) > 8 {
 		return errResult(422, "普通讨论成员数量必须为 1 到 8 个")
+	}
+	if qErr := h.quotaCheckRoundtableMembers(ctx, actor.RongcloudUserID, len(ordinary)); qErr != nil {
+		return commandResult{code: 429, message: quota.CodeQuotaExceeded, data: qErr.Data()}
 	}
 	// Room must not already exist.
 	if existing, err := h.queries.GetActiveRongCloudChatroomViewByRongCloudID(ctx, rcID); err == nil && existing.ID.Valid {
@@ -1048,6 +1052,13 @@ func (h *systemHandler) actionChatroomSetMemberRole(ctx context.Context, cmd Com
 	if !enabled && room.HostBusinessNodeID.Valid && room.HostBusinessNodeID.String == nodeID {
 		return errResult(409, "请先重新指派主持人")
 	}
+	// 启用普通 AI 角色前校验圆桌角色上限（主持人另计）；禁用/卸载角色不受限，
+	// 这样降级后用户仍可把超出的角色一个个移除。
+	if enabled && !(room.HostNodeID.Valid && node.ID.Valid && room.HostNodeID.Bytes == node.ID.Bytes) {
+		if qErr := h.quotaCheckRoleEnable(ctx, actor.RongcloudUserID, room, node); qErr != nil {
+			return commandResult{code: 429, message: quota.CodeQuotaExceeded, data: qErr.Data()}
+		}
+	}
 	// WEB-053：角色模型可以在这里一起落库。客户端改完角色模型会同时下发
 	// `/use-model`（立刻换设备侧模型）与这条命令（把「配置」写进服务端）。
 	// 只认 provider/model 格式，空串表示「跟随节点默认模型」（写 NULL）。
@@ -1187,6 +1198,9 @@ func (h *systemHandler) actionChatroomSetDiscussionTeam(ctx context.Context, cmd
 	}
 	if len(values) < 1 || len(values) > 8 {
 		return errResult(422, "普通讨论成员数量必须为 1 到 8 个")
+	}
+	if qErr := h.quotaCheckRoundtableMembers(ctx, actor.RongcloudUserID, len(values)); qErr != nil {
+		return commandResult{code: 429, message: quota.CodeQuotaExceeded, data: qErr.Data()}
 	}
 	// Resolve and validate each member.
 	seen := map[string]bool{}

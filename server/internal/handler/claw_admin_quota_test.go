@@ -242,6 +242,11 @@ func TestClawGetMyQuotaREST(t *testing.T) {
 			t.Fatalf("缺 %s 段: %#v", kind, data)
 		}
 	}
+	if reconcile, ok := data["reconcile"].(map[string]interface{}); !ok {
+		t.Fatalf("缺 reconcile 段: %#v", data)
+	} else if reconcile["required"] != false {
+		t.Fatalf("空用量 reconcile.required = %v, want false", reconcile["required"])
+	}
 }
 
 func TestClawListMyDiscussionsREST(t *testing.T) {

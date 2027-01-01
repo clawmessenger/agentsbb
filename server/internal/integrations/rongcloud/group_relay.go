@@ -3,6 +3,8 @@ package rongcloud
 import (
 	"context"
 	"strings"
+
+	"github.com/multica-ai/multica/server/internal/quota"
 )
 
 // 普通群组（融云 group，conversationType=3）的「按序发言」中继。
@@ -57,6 +59,14 @@ func (h *chatroomRelayHub) startGroupRelay(ctx context.Context, groupID, request
 	// 不是「发言」，没有 allow_group 的成员也该被清（它以后可能被打开）。
 	if isNewSessionCommandText(text) {
 		return h.resetRoomSessions(ctx, groupID, "group", speakers)
+	}
+	// 降级后的群聊不可用闸门：群主名下群聊仍超套餐上限时，不再派发 AI。
+	if h.rt.quota != nil && h.groupMirror != nil && h.groupMirror.OwnerOf != nil {
+		if owner, found, ownerErr := h.groupMirror.OwnerOf(ctx, groupID); ownerErr == nil && found && owner != "" {
+			if qErr := h.rt.quota.CheckRoomAccess(ctx, owner, quota.KindGroup, ""); qErr != nil {
+				return commandResult{code: 429, message: quota.CodeQuotaExceeded, data: qErr.Data()}
+			}
+		}
 	}
 	// 权限闸门（迁移 607）：allow_group=false 的 agent 不参与群聊接力。
 	// 一次批量查询就够（按 rc id），不按成员逐个查 —— 群成员数 × 每条消息都查

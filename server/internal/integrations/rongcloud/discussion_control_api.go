@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/multica-ai/multica/server/internal/quota"
 )
 
 // DiscussionControl 是讨论控制的进程内入口。由 registration 在运行时装配完成
@@ -387,11 +388,17 @@ func (c *DiscussionControl) Lifecycle(ctx context.Context, actorRCID, action str
 		params["messageUid"] = "mcp-" + requestID
 	}
 
-	result, handled := c.rt.interactiveLifecycleAction(ctx, action, CommandContent{
+	cmd := CommandContent{
 		Service: "discussion",
 		Action:  action,
 		Params:  params,
-	}, actor)
+	}
+	if discussionActionRequiresUsableRoom(action) {
+		if qErr := c.rt.quotaBlockedForDiscussionCommand(ctx, cmd); qErr != nil {
+			return ControlOutcome{Code: 429, Message: quota.CodeQuotaExceeded, Data: qErr.Data()}, nil
+		}
+	}
+	result, handled := c.rt.interactiveLifecycleAction(ctx, action, cmd, actor)
 	if !handled {
 		// 房间里的活跃讨论不是 v3（user_confirmed）：该引擎不接管，说明要操作的是
 		// 老口径讨论，或者根本没有活跃讨论。如实报，不回落 legacy 实现 —— 两个

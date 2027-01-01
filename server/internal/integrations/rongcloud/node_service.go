@@ -2078,6 +2078,21 @@ func (s *NodeService) PreinstallVirtualAgentByDeviceCredential(ctx context.Conte
 	}
 
 	owner := strings.TrimSpace(machineNode.ClaimedByUserID.String)
+	if owner == "" {
+		if dbtx := s.claimStore(); dbtx != nil {
+			machineID := machineIDOf(machineNode)
+			if machineID != "" {
+				var claimed string
+				if err := dbtx.QueryRow(ctx, `
+					SELECT COALESCE(claimed_by_user_id, '') FROM rongcloud_node
+					WHERE machine_id = $1
+					  AND claimed_by_user_id IS NOT NULL AND btrim(claimed_by_user_id) <> ''
+					ORDER BY updated_at DESC LIMIT 1`, machineID).Scan(&claimed); err == nil {
+					owner = strings.TrimSpace(claimed)
+				}
+			}
+		}
+	}
 	results, err := s.bindAgentsToMachine(ctx, machineNode, []string{agent}, owner, true)
 	if err != nil {
 		return nil, err
@@ -2873,4 +2888,35 @@ func (s *NodeService) MachineAgentCredentials(ctx context.Context, machineNodeID
 		creds = append(creds, cred)
 	}
 	return creds, nil
+}
+
+// VerifyMachineDeviceCredential 校验机器节点 device credential，返回已认证的机器节点。
+// 供 handler 在绑定/预装前先确认凭据，再做套餐配额检查，避免无效凭据也能读到配额错误。
+func (s *NodeService) VerifyMachineDeviceCredential(ctx context.Context, machineNodeIDText, credentialID, secret string) (db.RongcloudNode, error) {
+	if s.queries == nil {
+		return db.RongcloudNode{}, errors.New("rongcloud: database not configured")
+	}
+	machineNode, err := s.queries.GetRongCloudNodeByNodeID(ctx, machineNodeIDText)
+	if err != nil {
+		return db.RongcloudNode{}, ErrInvalidDeviceCredential
+	}
+	machineDevice, err := s.queries.GetRongCloudDeviceByNodeAndCredential(ctx, db.GetRongCloudDeviceByNodeAndCredentialParams{
+		NodeID:       machineNode.ID,
+		CredentialID: pgtype.Text{String: credentialID, Valid: credentialID != ""},
+	})
+	if err != nil {
+		return db.RongcloudNode{}, ErrInvalidDeviceCredential
+	}
+	if !machineDevice.CredentialSecretEncrypted.Valid || s.box == nil {
+		return db.RongcloudNode{}, ErrInvalidDeviceCredential
+	}
+	sealed, err := base64.StdEncoding.DecodeString(machineDevice.CredentialSecretEncrypted.String)
+	if err != nil {
+		return db.RongcloudNode{}, ErrInvalidDeviceCredential
+	}
+	plain, err := s.box.Open(sealed)
+	if err != nil || !hmac.Equal([]byte(plain), []byte(secret)) {
+		return db.RongcloudNode{}, ErrInvalidDeviceCredential
+	}
+	return machineNode, nil
 }

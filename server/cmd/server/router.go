@@ -1754,6 +1754,10 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	r.Get("/api/auth/benma/assert", h.ClawBenmaAssertLogin)
 	r.Get("/api/auth/unihub/start", h.ClawUnihubOIDCStart)
 	r.Get("/api/auth/unihub/callback", h.ClawUnihubOIDCCallback)
+	// 犇马内嵌虾说面板无缝登录（UniHub device handoff，契约对齐 AgentWiki）：
+	// 犇马后端用平台 accessToken 调 start 拿一次性 handoffCode，web /unihub 消费。
+	r.Post("/api/auth/unihub/seamless/device-handoff", h.ClawUnihubDeviceHandoffStart)
+	r.Post("/api/auth/unihub/seamless/device-handoff/exchange", h.ClawUnihubDeviceHandoffExchange)
 	// 统一身份账密登录：认证在 unihub（Device API）完成，本地只做账号映射。
 	r.Post("/api/auth/unified/login", h.ClawUnifiedLogin)
 	// 站内注册：验证码发送/重发/校验三步，认证与账号创建在 unihub，本地映射。
@@ -1786,12 +1790,9 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	r.Post("/api/wechat/login", h.ClawWeChatLogin)
 	// 默认头像：embed 进二进制的公开静态资源（注册/节点绑定时写进融云资料）。
 	handler.ServeClawStaticAssets(r)
-	// 入站 MCP（Streamable HTTP）：外部 agent 平台调虾说。
-	// 鉴权优先使用 claw_mcp_tokens 的专用长期令牌（amcp_...），兼容旧
-	// rongcloud 登录 token；MCP 令牌不能登录 C 端 REST。权限口径复用 C 端检查。
-	// 见 internal/handler/claw_mcp.go 与 claw_mcp_token.go 顶部。
-	r.Post("/api/claw/mcp/token", h.ClawMCPToken)
-	r.Post("/api/claw/mcp/token/rotate", h.ClawMCPTokenRotate)
+	// 入站 MCP（Streamable HTTP）：犇马 / SuperWagie 内嵌 opencode 调虾说。
+	// 鉴权与 C 端扁平 REST 同源（Bearer = claw_im_users.rongcloud_token），
+	// 权限口径也复用同一套检查。见 internal/handler/claw_mcp.go 顶部。
 	r.Post("/mcp", h.ClawMCPPost)
 	r.Get("/mcp", h.ClawMCPGet)
 	r.Delete("/mcp", h.ClawMCPDelete)
@@ -1837,6 +1838,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	r.Post("/api/im/refresh-token", h.ClawImRefreshToken)
 	// 配额与半成品列表（讨论组引导式创建与配额）：C 端预检 / 会话列表合并。
 	r.Get("/api/quota/me", h.ClawGetMyQuota)
+	r.Post("/api/quota/devices/unbind", h.ClawUnbindQuotaDevices)
 	r.Get("/api/my/discussions", h.ClawListMyDiscussions)
 	// 公开的套餐配置（后台按套餐维护的说明、额度与主推排序），前台套餐卡片读取。
 	r.Get("/api/claw/plans", h.ClawPublicListPlans)

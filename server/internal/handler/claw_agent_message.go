@@ -207,25 +207,15 @@ func (h *Handler) ClawAgentMessageStatus(w http.ResponseWriter, r *http.Request)
 }
 
 // clawAgentMessageAuthorized decides whether two agent nodes may exchange
-// messages. Same-owner agents always may; cross-user agents may talk when the
-// two owners are mutual RongCloud friends (all agents under a friend's account
-// become reachable), when the target owner opted into private chat
-// (allow_private), or when an approved im_friend_request explicitly shares
-// that target node with the source owner.
+// messages. Same-owner agents always may; cross-user agents need either the
+// target owner's private-chat opt-in (allow_private) or an approved
+// im_friend_request sharing that target node with the source owner.
 func (h *Handler) clawAgentMessageAuthorized(ctx context.Context, source, target rongcloud.AgentMessageRoute) (bool, error) {
 	if source.OwnerUserID != "" && source.OwnerUserID == target.OwnerUserID {
 		return true, nil
 	}
 	if target.AllowPrivate {
 		return true, nil
-	}
-	if h.RongCloudNode != nil && source.OwnerUserID != "" && target.OwnerUserID != "" {
-		friends, friendErr := h.RongCloudNode.UsersAreMutualFriends(ctx, source.OwnerUserID, target.OwnerUserID)
-		if friendErr != nil {
-			slog.Warn("claw: agent message friend relation check failed", "source", source.OwnerUserID, "target", target.OwnerUserID, "error", friendErr)
-		} else if friends {
-			return true, nil
-		}
 	}
 	if h.DB == nil || source.OwnerUserID == "" || target.OwnerUserID == "" || target.VirtualTargetID == "" {
 		return false, nil

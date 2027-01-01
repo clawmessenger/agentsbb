@@ -47,23 +47,60 @@ type superwagieBackend struct {
 }
 
 const (
-	superwagieDefaultPort   = "60502"
-	superwagieReadyTimeout  = 90 * time.Second
-	superwagiePollInterval  = 500 * time.Millisecond
-	superwagieEventBufSize  = 256
-	superwagieHTTPTimeout   = 10 * time.Second
+	superwagieDefaultPort  = "57123"
+	superwagieReadyTimeout = 90 * time.Second
+	superwagiePollInterval = 500 * time.Millisecond
+	superwagieEventBufSize = 256
+	superwagieHTTPTimeout  = 10 * time.Second
 )
 
 type superwagieEvent struct {
-	Type       string `json:"type"`
-	Properties struct {
-		SessionID         string `json:"sessionID"`
-		AssistantMessageID string `json:"assistantMessageID"`
-		Ordinal           int    `json:"ordinal"`
-		Delta             string `json:"delta"`
-		Text              string `json:"text"`
-		Error             string `json:"error"`
-	} `json:"properties"`
+	Type       string              `json:"type"`
+	Data       superwagieEventBody `json:"data"`
+	Properties superwagieEventBody `json:"properties"`
+}
+
+type superwagieEventBody struct {
+	SessionID          string          `json:"sessionID"`
+	AssistantMessageID string          `json:"assistantMessageID"`
+	Ordinal            int             `json:"ordinal"`
+	Delta              string          `json:"delta"`
+	Text               string          `json:"text"`
+	Error              json.RawMessage `json:"error"`
+}
+
+func (e superwagieEvent) body() superwagieEventBody {
+	if e.Data.SessionID != "" || e.Data.Delta != "" || e.Data.Text != "" || len(e.Data.Error) > 0 {
+		return e.Data
+	}
+	return e.Properties
+}
+
+func superwagieErrorText(raw json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return ""
+	}
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		return strings.TrimSpace(text)
+	}
+	var shaped struct {
+		Type    string `json:"type"`
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(raw, &shaped) == nil {
+		message := strings.TrimSpace(shaped.Message)
+		kind := strings.TrimSpace(shaped.Type)
+		if kind != "" && message != "" {
+			return kind + ": " + message
+		}
+		if message != "" {
+			return message
+		}
+		return kind
+	}
+	return trimmed
 }
 
 func (b *superwagieBackend) baseURL() string {
@@ -220,7 +257,10 @@ func (b *superwagieBackend) postJSON(ctx context.Context, path string, body any,
 // createSession opens a fresh opencode session in the trusted working dir.
 func (b *superwagieBackend) createSession(ctx context.Context, directory string) (string, error) {
 	var out struct {
-		ID string `json:"id"`
+		ID   string `json:"id"`
+		Data struct {
+			ID string `json:"id"`
+		} `json:"data"`
 	}
 	body := map[string]any{}
 	if directory != "" {
@@ -229,10 +269,14 @@ func (b *superwagieBackend) createSession(ctx context.Context, directory string)
 	if err := b.postJSON(ctx, "/api/session", body, &out); err != nil {
 		return "", err
 	}
-	if out.ID == "" {
+	sessionID := strings.TrimSpace(out.Data.ID)
+	if sessionID == "" {
+		sessionID = strings.TrimSpace(out.ID)
+	}
+	if sessionID == "" {
 		return "", fmt.Errorf("superwagie create session: empty id")
 	}
-	return out.ID, nil
+	return sessionID, nil
 }
 
 // streamEvents connects to the SSE event stream and forwards assistant text
@@ -285,29 +329,34 @@ func (b *superwagieBackend) streamEvents(ctx context.Context, sessionID, directo
 		// /api/event is machine-wide: every opencode session on this host
 		// publishes here. Ignore events belonging to other sessions or their
 		// text would leak into this turn's output.
-		eventSession := strings.TrimSpace(ev.Properties.SessionID)
+		body := ev.body()
+		eventSession := strings.TrimSpace(body.SessionID)
 		if eventSession != "" && eventSession != sessionID {
 			continue
 		}
 		switch ev.Type {
 		case "session.text.delta":
-			if ev.Properties.Delta != "" {
-				fullText.WriteString(ev.Properties.Delta)
-				trySend(msgCh, Message{Type: MessageText, Content: ev.Properties.Delta, SessionID: sessionID})
+			if body.Delta != "" {
+				fullText.WriteString(body.Delta)
+				trySend(msgCh, Message{Type: MessageText, Content: body.Delta, SessionID: sessionID})
 			}
 		case "session.text.ended":
 			// The final full text is authoritative; keep it as the result so a
 			// dropped delta cannot lose output.
-			if ev.Properties.Text != "" {
+			if body.Text != "" {
 				fullText.Reset()
-				fullText.WriteString(ev.Properties.Text)
+				fullText.WriteString(body.Text)
 			}
-		case "session.idle":
-			if ev.Properties.SessionID == "" || ev.Properties.SessionID == sessionID {
+		case "session.idle", "session.execution.succeeded":
+			if body.SessionID == "" || body.SessionID == sessionID {
 				return fullText.String(), nil
 			}
-		case "session.error":
-			return fullText.String(), fmt.Errorf("superwagie session error: %s", ev.Properties.Error)
+		case "session.error", "session.execution.failed", "session.execution.interrupted":
+			msg := superwagieErrorText(body.Error)
+			if msg == "" {
+				msg = ev.Type
+			}
+			return fullText.String(), fmt.Errorf("superwagie session error: %s", msg)
 		}
 	}
 	if err := scanner.Err(); err != nil && ctx.Err() == nil {

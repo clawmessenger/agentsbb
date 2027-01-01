@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/multica-ai/multica/server/internal/quota"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
@@ -484,6 +485,18 @@ func (h *chatroomRelayHub) StartRelay(ctx context.Context, chatroomRCID, request
 	scene := sceneChatroom
 	if len(discussions) > 0 {
 		scene = sceneDiscussion
+	}
+	// 套餐降级后的不可用闸门：房主当前资源用量超过套餐上限，或本讨论组
+	// 圆桌角色仍超限时，不再派发 AI。前端会展示待处理弹窗；后端仍兜底，
+	// 避免旧客户端/直接调命令绕过。
+	if h.rt.quota != nil && room.OwnerRcUserID.Valid {
+		kind := quota.KindChatroom
+		if scene == sceneDiscussion {
+			kind = quota.KindDiscussion
+		}
+		if qErr := h.rt.quota.CheckRoomAccess(ctx, room.OwnerRcUserID.String, kind, chatroomRCID); qErr != nil {
+			return commandResult{code: 429, message: quota.CodeQuotaExceeded, data: qErr.Data()}
+		}
 	}
 	// 权限一次性按**全集**批量查：定向目标被筛空后要回退全员，若先按定向子集
 	// 查就没法在同一份快照里完成回退（会多打一次库，还可能读到不同的快照）。

@@ -443,15 +443,25 @@ func (h *Handler) clawCheckDeviceBindLimit(ctx context.Context, userID string, s
 	if err := json.Unmarshal(session.CandidateNodeIds, &ids); err != nil || len(ids) == 0 {
 		return nil
 	}
-	node, err := h.Queries.GetRongCloudNodeByID(ctx, ids[0])
-	if err != nil {
-		return nil
+	seen := map[string]bool{}
+	for _, id := range ids {
+		node, err := h.Queries.GetRongCloudNodeByID(ctx, id)
+		if err != nil {
+			continue
+		}
+		machineID := strings.TrimSpace(node.MachineID)
+		if machineID == "" {
+			machineID = strings.TrimPrefix(node.RongcloudUserID, "rc_node_")
+		}
+		if machineID == "" || seen[machineID] {
+			continue
+		}
+		seen[machineID] = true
+		if qErr := h.ClawQuota.CheckDeviceBind(ctx, userID, machineID); qErr != nil {
+			return qErr
+		}
 	}
-	machineID := node.MachineID
-	if machineID == "" {
-		machineID = strings.TrimPrefix(node.RongcloudUserID, "rc_node_")
-	}
-	return h.ClawQuota.CheckDeviceBind(ctx, userID, machineID)
+	return nil
 }
 
 func clawDeviceLimitText(qErr *quota.Error) string {

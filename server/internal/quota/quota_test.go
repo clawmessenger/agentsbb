@@ -273,3 +273,193 @@ func TestCheckConcurrentNoOversellTinyPool(t *testing.T) {
 		}
 	}
 }
+
+// TestDeviceBindLimitCountsDistinctMachines 验证套餐 max_devices 按机器去重：
+// 同一机器补绑多个 agent 不占第二台设备；第二台机器被拦；limit=0 时连已拥有
+// 的机器也不再放行。
+func TestDeviceBindLimitCountsDistinctMachines(t *testing.T) {
+	svc, pool, userID := setupQuotaFixture(t)
+	ctx := context.Background()
+	var planID int
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO claw_im_plan (name, tier_id, description, discussion_limit, group_limit, chatroom_limit,
+		                          max_devices, max_roundtable_members, status)
+		VALUES ($1, $2, '', 3, 5, 1, 1, 2, 'active') RETURNING id`,
+		"quota-device-"+userID, "test-device-"+userID).Scan(&planID); err != nil {
+		t.Fatalf("seed plan: %v", err)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE claw_im_users SET plan_id=$1 WHERE user_id=$2", planID, userID); err != nil {
+		t.Fatalf("assign plan: %v", err)
+	}
+	machineA := "quota-machine-a-" + userID
+	machineB := "quota-machine-b-" + userID
+	seedNode := func(ai, machine string) {
+		t.Helper()
+		rc := ai + "-" + machine + "-" + userID
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO rongcloud_node (workspace_id, owner_user_id, rongcloud_user_id, node_id, ai_type,
+			                           capabilities, deploy_status, binding_version, machine_id, claimed_by_user_id)
+			VALUES (gen_random_uuid(), gen_random_uuid(), $1, $2, $3, '[]', 'online', 1, $4, $5)`,
+			rc, "node_"+rc, ai, machine, userID); err != nil {
+			t.Fatalf("seed node: %v", err)
+		}
+	}
+	seedNode("codex", machineA)
+	seedNode("opencode", machineA)
+	t.Cleanup(func() {
+		ctx := context.Background()
+		_, _ = pool.Exec(ctx, "DELETE FROM rongcloud_node WHERE claimed_by_user_id=$1", userID)
+		_, _ = pool.Exec(ctx, "DELETE FROM claw_im_plan WHERE id=$1", planID)
+	})
+
+	used, err := svc.CountDevices(ctx, userID)
+	if err != nil || used != 1 {
+		t.Fatalf("CountDevices = %d, %v; want 1", used, err)
+	}
+	if qErr := svc.CheckDeviceBind(ctx, userID, machineA); qErr != nil {
+		t.Fatalf("same machine rebind should pass, got %+v", qErr)
+	}
+	qErr := svc.CheckDeviceBind(ctx, userID, machineB)
+	if qErr == nil || qErr.Kind != "device" || qErr.Limit != 1 || qErr.Used != 1 {
+		t.Fatalf("second machine = %+v, want device limit 1/1", qErr)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE claw_im_plan SET max_devices=0 WHERE id=$1", planID); err != nil {
+		t.Fatalf("set zero device limit: %v", err)
+	}
+	if qErr := svc.CheckDeviceBind(ctx, userID, machineA); qErr == nil || qErr.Limit != 0 {
+		t.Fatalf("limit 0 same machine = %+v, want device limit 0", qErr)
+	}
+	// Reconcile 只给出待用户手动选择的设备明细，不自动解除任何绑定。
+	reconcile, err := svc.Reconcile(ctx, userID)
+	if err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if reconcile.Devices == nil || reconcile.Devices.Excess != 1 || len(reconcile.Devices.Items) != 1 {
+		t.Fatalf("devices reconcile = %+v, want 1 excess machine", reconcile.Devices)
+	}
+	if len(reconcile.Devices.Items[0].Nodes) != 2 {
+		t.Fatalf("device machine nodes = %+v, want 2 agents on same machine", reconcile.Devices.Items[0].Nodes)
+	}
+	if usedAfter, err := svc.CountDevices(ctx, userID); err != nil || usedAfter != 1 {
+		t.Fatalf("Reconcile must not auto-unbind: CountDevices = %d, %v; want 1", usedAfter, err)
+	}
+}
+
+// TestReconcileListsOverLimitResourcesAndRoundtableRoles 验证降级后的待处理明细：
+// 群聊/讨论组/聊天室带可选列表，圆桌只列出普通 AI 角色（主持人之外、且仅 enabled）。
+func TestReconcileListsOverLimitResourcesAndRoundtableRoles(t *testing.T) {
+	svc, pool, userID := setupQuotaFixture(t)
+	ctx := context.Background()
+	var planID int
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO claw_im_plan (name, tier_id, description, discussion_limit, group_limit, chatroom_limit,
+		                          max_devices, max_roundtable_members, status)
+		VALUES ($1, $2, '', 1, 1, 0, -1, 1, 'active') RETURNING id`,
+		"quota-reconcile-"+userID, "test-reconcile-"+userID).Scan(&planID); err != nil {
+		t.Fatalf("seed plan: %v", err)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE claw_im_users SET plan_id=$1 WHERE user_id=$2", planID, userID); err != nil {
+		t.Fatalf("assign plan: %v", err)
+	}
+	var mirrorID, wsID string
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO rongcloud_user (workspace_id, rongcloud_user_id, name, node_type)
+		VALUES (gen_random_uuid(), $1, 'quota-owner', 'human') RETURNING id::text, workspace_id::text`,
+		userID).Scan(&mirrorID, &wsID); err != nil {
+		t.Fatalf("seed mirror: %v", err)
+	}
+	for _, suffix := range []string{"1", "2"} {
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO rongcloud_group (group_id, group_name, owner_id)
+			VALUES ($1, $2, $3)`, "quota_g_"+suffix+"_"+userID, "群聊"+suffix, userID); err != nil {
+			t.Fatalf("seed group: %v", err)
+		}
+	}
+	roverRoom := "quota_disc_over_" + userID
+	otherRoom := "quota_disc_two_" + userID
+	for _, roomID := range []string{roverRoom, otherRoom} {
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO rongcloud_chatroom (workspace_id, rongcloud_chatroom_id, owner_user_id, conversation_kind, status, name)
+			VALUES ($1, $2, $3, 'discussion', 'active', $4)`, wsID, roomID, mirrorID, roomID); err != nil {
+			t.Fatalf("seed discussion room: %v", err)
+		}
+	}
+	plainRoom := "quota_room_plain_" + userID
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO rongcloud_chatroom (workspace_id, rongcloud_chatroom_id, owner_user_id, conversation_kind, status, name)
+		VALUES ($1, $2, $3, 'chatroom', 'active', '普通聊天室')`, wsID, plainRoom, mirrorID); err != nil {
+		t.Fatalf("seed plain room: %v", err)
+	}
+	var roomUUID, hostUUID string
+	if err := pool.QueryRow(ctx, "SELECT id::text FROM rongcloud_chatroom WHERE rongcloud_chatroom_id=$1", roverRoom).Scan(&roomUUID); err != nil {
+		t.Fatalf("room uuid: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO rongcloud_node (workspace_id, owner_user_id, rongcloud_user_id, node_id, ai_type, machine_id)
+		VALUES ($1, gen_random_uuid(), $2, $3, 'host', $4) RETURNING id::text`,
+		wsID, "host_"+userID, "node_host_"+userID, "m_host_"+userID).Scan(&hostUUID); err != nil {
+		t.Fatalf("seed host node: %v", err)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE rongcloud_chatroom SET host_node_id=$1 WHERE id=$2", hostUUID, roomUUID); err != nil {
+		t.Fatalf("set host: %v", err)
+	}
+	// 主持人 + 两个启用普通角色 + 一个禁用普通角色；只有启用的普通角色计入上限。
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO rongcloud_chatroom_member (chatroom_id, node_id, member_type, role_name, enabled, member_id, speaking_order)
+		VALUES ($1, $2, 'ai', '中立主持人', true, $3, NULL),
+		       ($1, gen_random_uuid(), 'ai', '架构师', true, $4, 0),
+		       ($1, gen_random_uuid(), 'ai', '评审员', true, $5, 1),
+		       ($1, gen_random_uuid(), 'ai', '禁用角色', false, $6, 2)`,
+		roomUUID, hostUUID, "host_"+userID, "role_a_"+userID, "role_b_"+userID, "role_c_"+userID); err != nil {
+		t.Fatalf("seed members: %v", err)
+	}
+	t.Cleanup(func() {
+		ctx := context.Background()
+		_, _ = pool.Exec(ctx, "DELETE FROM rongcloud_chatroom_member WHERE chatroom_id=$1", roomUUID)
+		_, _ = pool.Exec(ctx, "DELETE FROM rongcloud_group WHERE owner_id=$1", userID)
+		_, _ = pool.Exec(ctx, "DELETE FROM rongcloud_chatroom WHERE owner_user_id=$1", mirrorID)
+		_, _ = pool.Exec(ctx, "DELETE FROM rongcloud_node WHERE rongcloud_user_id=$1", "host_"+userID)
+		_, _ = pool.Exec(ctx, "DELETE FROM rongcloud_user WHERE rongcloud_user_id=$1", userID)
+		_, _ = pool.Exec(ctx, "DELETE FROM claw_im_plan WHERE id=$1", planID)
+	})
+
+	reconcile, err := svc.Reconcile(ctx, userID)
+	if err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if !reconcile.Required {
+		t.Fatalf("reconcile.Required = false, want true: %+v", reconcile)
+	}
+	if reconcile.Group == nil || reconcile.Group.Excess != 1 || len(reconcile.Group.Items) != 2 {
+		t.Fatalf("group reconcile = %+v, want excess 1 with 2 items", reconcile.Group)
+	}
+	if reconcile.Discussion == nil || reconcile.Discussion.Excess != 1 || len(reconcile.Discussion.Items) != 2 {
+		t.Fatalf("discussion reconcile = %+v, want excess 1 with 2 items", reconcile.Discussion)
+	}
+	if reconcile.Chatroom == nil || reconcile.Chatroom.Excess != 1 || len(reconcile.Chatroom.Items) != 1 {
+		t.Fatalf("chatroom reconcile = %+v, want excess 1 with 1 item", reconcile.Chatroom)
+	}
+	if len(reconcile.Roundtables) != 1 {
+		t.Fatalf("roundtables = %+v, want 1", reconcile.Roundtables)
+	}
+	rt := reconcile.Roundtables[0]
+	if rt.ChatroomID != roverRoom || rt.Used != 2 || rt.Excess != 1 || len(rt.Roles) != 2 {
+		t.Fatalf("roundtable = %+v, want used 2 excess 1 roles 2", rt)
+	}
+	for _, role := range rt.Roles {
+		if role.MemberID == "host_"+userID {
+			t.Fatalf("host must not be listed as a removable role: %+v", rt.Roles)
+		}
+	}
+	// 讨论组总量不再超额时，仍有单组角色超限的讨论组必须被判不可用。
+	if _, err := pool.Exec(ctx, "UPDATE claw_im_plan SET discussion_limit=5 WHERE id=$1", planID); err != nil {
+		t.Fatalf("raise discussion limit: %v", err)
+	}
+	qErr := svc.CheckRoomAccess(ctx, userID, KindDiscussion, roverRoom)
+	if qErr == nil || qErr.Kind != "roundtable" || qErr.Limit != 1 || qErr.Used != 2 {
+		t.Fatalf("room access = %+v, want roundtable 1/2", qErr)
+	}
+	if counted, err := svc.CountRoomRoundtableRoles(ctx, userID, roverRoom); err != nil || counted != 2 {
+		t.Fatalf("CountRoomRoundtableRoles = %d, %v; want 2", counted, err)
+	}
+}

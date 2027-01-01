@@ -57,6 +57,9 @@ func (h *Handler) ClawGetMyQuota(w http.ResponseWriter, r *http.Request) {
 			"limit": plan.Limits.MaxDevices, "used": devicesUsed, "remaining": remaining,
 		}
 	}
+	if reconcile, rErr := h.ClawQuota.Reconcile(r.Context(), userID); rErr == nil {
+		resp["reconcile"] = reconcile
+	}
 	clawJSON(w, 200, 200, "", resp)
 }
 

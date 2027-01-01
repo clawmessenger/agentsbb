@@ -50,7 +50,7 @@ func TestRelayHub_UnifiedAccountDispatchesViaSharedPresence(t *testing.T) {
 	var reqCodex string
 	waitUntil(t, "codex dispatched via shared account", func() bool {
 		s := relaySessionState(hub, "room-shared")
-		if s == nil || s.senderRCID != "codex_2703355371" || s.requestID == "" {
+		if !s.exists || s.senderRCID != "codex_2703355371" || s.requestID == "" {
 			return false
 		}
 		reqCodex = s.requestID
@@ -82,7 +82,7 @@ func TestRelayHub_UnifiedAccountDispatchesViaSharedPresence(t *testing.T) {
 	var reqQwen string
 	waitUntil(t, "qwen dispatched via shared account", func() bool {
 		s := relaySessionState(hub, "room-shared")
-		if s == nil || s.senderRCID != "qwen_2703355371" || s.requestID == "" {
+		if !s.exists || s.senderRCID != "qwen_2703355371" || s.requestID == "" {
 			return false
 		}
 		reqQwen = s.requestID
@@ -92,7 +92,7 @@ func TestRelayHub_UnifiedAccountDispatchesViaSharedPresence(t *testing.T) {
 		t.Fatal("reply from shared account should be accepted for qwen turn")
 	}
 	waitUntil(t, "session cleanup", func() bool {
-		return relaySessionState(hub, "room-shared") == nil
+		return !relaySessionState(hub, "room-shared").exists
 	})
 	_, privates, chatroom = rec.snapshot()
 	if len(privates) != 2 {

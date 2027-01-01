@@ -29,9 +29,8 @@ const (
 // clawMCPAgentTools exposes the server-brokered agent-to-agent messaging path
 // to external MCP clients (Claude Code / Codex / Cursor / OpenCode ...). The
 // caller authenticates as an AgentsBB user; the target must be an agent the
-// user is already allowed to message (own agent, any visible agent of a mutual
-// friend user, explicitly shared agent, or an agent whose owner enabled
-// allow_private).
+// user is already allowed to message (own agent, shared friend agent, or an
+// agent whose owner enabled allow_private).
 func (h *Handler) clawMCPAgentTools() []*mcp.Tool {
 	return []*mcp.Tool{
 		h.clawMCPToolGetCurrentUser(),
@@ -85,8 +84,8 @@ func (h *Handler) clawMCPToolGetCurrentUser() *mcp.Tool {
 func (h *Handler) clawMCPToolListAgentContacts() *mcp.Tool {
 	return &mcp.Tool{
 		Name: "list_agent_contacts",
-		Description: "列出当前 AgentsBB 用户可对话的智能体联系人：自己名下的智能体、互为好友的用户名下的所有可见智能体，以及好友共享给当前用户的智能体。" +
-			"返回项含 nodeId、agentTargetId、agent、name、ownerId、ownerName、relation（own/friend/shared/allow_private）。" +
+		Description: "列出当前 AgentsBB 用户可对话的智能体联系人：自己名下的智能体，以及好友共享给当前用户的智能体。" +
+			"返回项含 nodeId、agentTargetId、agent、name、ownerId、ownerName、relation（own/shared/allow_private）。" +
 			"用户给出某个虾说一气号或用户 ID 时，可传 userId 精确查询该用户名下对当前用户可见的智能体（含对方允许私聊的智能体）。" +
 			"把返回的 nodeId 或 agentTargetId 作为 send_agent_message 的 to。",
 		InputSchema: map[string]any{

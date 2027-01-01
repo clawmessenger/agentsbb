@@ -1331,6 +1331,22 @@ func (h *Handler) ClawDeviceNodes(w http.ResponseWriter, r *http.Request) {
 	// 单账号模式要先按 claimed_by_user_id 找认领用户（权限投影走裸 SQL，
 	// 需要注入连接池，见 clawAttachNodeClaimDB）。
 	h.clawAttachNodeClaimDB()
+	machineNode, verifyErr := h.verifyDeviceCredentialForQuota(r.Context(), req.NodeID, req.CredentialID, req.Secret)
+	if verifyErr != nil {
+		if errors.Is(verifyErr, rongcloud.ErrInvalidDeviceCredential) {
+			clawJSON(w, 401, 401, "设备凭据无效", nil)
+			return
+		}
+		slog.Warn("claw: verify device credential for quota failed", "nodeId", req.NodeID, "error", verifyErr)
+		clawJSON(w, 500, 500, "校验设备凭据失败", nil)
+		return
+	}
+	if owner := h.clawMachineOwner(r.Context(), machineNode); owner != "" {
+		if qErr := h.clawCheckDeviceUsageLimit(r.Context(), owner); qErr != nil {
+			clawJSON(w, http.StatusTooManyRequests, http.StatusTooManyRequests, clawDeviceOverQuotaText(), qErr.Data())
+			return
+		}
+	}
 	creds, err := h.RongCloudNode.MachineAgentCredentials(r.Context(), req.NodeID, req.CredentialID, req.Secret, req.WantPerAgentOps)
 	if err != nil {
 		if errors.Is(err, rongcloud.ErrInvalidDeviceCredential) {
@@ -1367,6 +1383,23 @@ func (h *Handler) ClawDeviceBindAgents(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(req.Agents) == 0 {
 		clawJSON(w, 400, 400, "缺少要绑定的智能体", nil)
+		return
+	}
+	// 设备凭据直绑同样受套餐设备上限约束：凭据只证明「这是本机」，不能
+	// 绕过用户当前套餐的 max_devices。ops 运维节点不计入设备数，放行。
+	h.clawAttachNodeClaimDB()
+	machineNode, authErr := h.RongCloudNode.VerifyMachineDeviceCredential(r.Context(), req.NodeID, req.CredentialID, req.Secret)
+	if authErr != nil {
+		if errors.Is(authErr, rongcloud.ErrInvalidDeviceCredential) {
+			clawJSON(w, 401, 401, "设备凭据无效", nil)
+			return
+		}
+		slog.Warn("claw: verify device credential failed", "nodeId", req.NodeID, "error", authErr)
+		clawJSON(w, 500, 500, "校验设备凭据失败", nil)
+		return
+	}
+	if qErr := h.clawCheckDeviceBindAgentsLimit(r.Context(), machineNode, req.Agents); qErr != nil {
+		clawJSON(w, http.StatusTooManyRequests, http.StatusTooManyRequests, clawDeviceLimitText(qErr), qErr.Data())
 		return
 	}
 	var (

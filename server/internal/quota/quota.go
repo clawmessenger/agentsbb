@@ -238,12 +238,18 @@ func (s *Service) CountDevices(ctx context.Context, userID string) (int, error) 
 	if s.pool == nil || userID == "" {
 		return 0, nil
 	}
+	return s.countDevices(ctx, s.pool, userID)
+}
+
+func (s *Service) countDevices(ctx context.Context, q rowQuerier, userID string) (int, error) {
 	var n int
-	err := s.pool.QueryRow(ctx, `
-		SELECT COUNT(DISTINCT machine_id)::int
+	err := q.QueryRow(ctx, `
+		SELECT COUNT(DISTINCT CASE
+			WHEN machine_id IS NOT NULL AND machine_id <> '' THEN machine_id
+			ELSE rongcloud_user_id
+		END)::int
 		FROM rongcloud_node
 		WHERE claimed_by_user_id = $1
-		  AND machine_id IS NOT NULL AND machine_id <> ''
 		  AND ai_type IS NOT NULL AND ai_type <> '' AND ai_type <> 'ops'`, userID).Scan(&n)
 	if err != nil {
 		return 0, fmt.Errorf("quota: count devices for %s: %w", userID, err)
@@ -257,9 +263,31 @@ func (s *Service) CheckDeviceBind(ctx context.Context, userID, machineID string)
 	if s.pool == nil || userID == "" {
 		return nil
 	}
+	// 用事务 + advisory lock 把「已接入机器数 + 套餐上限」串行化，避免两台
+	// 设备并发绑定同时读到旧用量而超额。
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	queries := db.New(s.pool).WithTx(tx)
+	if err := queries.AdvisoryLockClawIMUserQuota(ctx, userID); err != nil {
+		return nil
+	}
+	limits, err := s.resolve(ctx, queries, tx, userID)
+	if err != nil || limits.MaxDevices < 0 {
+		return nil
+	}
+	used, err := s.countDevices(ctx, tx, userID)
+	if err != nil {
+		return nil
+	}
+	if limits.MaxDevices == 0 {
+		return &Error{Kind: "device", Limit: 0, Used: used}
+	}
 	if machineID != "" {
 		var owns bool
-		if err := s.pool.QueryRow(ctx, `
+		if err := tx.QueryRow(ctx, `
 			SELECT EXISTS(
 				SELECT 1 FROM rongcloud_node
 				WHERE claimed_by_user_id = $1 AND machine_id = $2
@@ -267,14 +295,6 @@ func (s *Service) CheckDeviceBind(ctx context.Context, userID, machineID string)
 			)`, userID, machineID).Scan(&owns); err == nil && owns {
 			return nil
 		}
-	}
-	limits, err := s.Resolve(ctx, userID)
-	if err != nil || limits.MaxDevices < 0 {
-		return nil
-	}
-	used, err := s.CountDevices(ctx, userID)
-	if err != nil {
-		return nil
 	}
 	if used >= limits.MaxDevices {
 		return &Error{Kind: "device", Limit: limits.MaxDevices, Used: used}

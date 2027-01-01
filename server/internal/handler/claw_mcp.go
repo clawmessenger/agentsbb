@@ -106,7 +106,7 @@ func (h *Handler) clawMCPRequireUser(w http.ResponseWriter, r *http.Request) (st
 		clawMCPWriteAuthFailure(w, "empty bearer token")
 		return "", false
 	}
-	userID, err := h.clawMCPUserIDByToken(r.Context(), token)
+	userID, err := h.clawUserIDByToken(r.Context(), token)
 	if err != nil {
 		clawMCPWriteAuthFailure(w, "invalid or expired token")
 		return "", false
