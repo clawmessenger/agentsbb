@@ -226,6 +226,10 @@ func (h *Handler) ClawUnihubDeviceHandoffExchange(w http.ResponseWriter, r *http
 		Nickname:    u.Nickname,
 		PortraitURI: u.PortraitURI,
 		Status:      u.Status,
+		// 必须带上库内存量 token，否则 clawUnifiedRongToken 会重新向融云换发并
+		// 覆盖 claw_im_users.rongcloud_token，导致其它已登录端（浏览器标签页 /
+		// 嵌入面板）手里的 Bearer 令牌立刻失效，所有登录接口一起 401。
+		RCToken: u.RCStored.String,
 	})
 	if token == "" {
 		writeClawHandoffError(w, http.StatusInternalServerError, "im_token_failed", "登录成功，但获取IM Token失败")
