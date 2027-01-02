@@ -37,7 +37,7 @@ const (
 )
 
 // agentPortraitKinds 是「有品牌头像的 agent 类型」全集，必须与前端
-// `AGENT_LOGO_BY_KIND` 的 25 个键逐项一致（前端那边由 tsc 的
+// `AGENT_LOGO_BY_KIND` 的 26 个键逐项一致（前端那边由 tsc 的
 // `Record<AiNodeType, string>` 兜底，这边只能靠测试兜）。
 var agentPortraitKinds = map[string]struct{}{
 	"openclaw": {}, "opencode": {}, "codearts": {}, "codex": {}, "hermes": {},
@@ -45,6 +45,7 @@ var agentPortraitKinds = map[string]struct{}{
 	"grok": {}, "pi": {}, "copilot": {}, "codebuddy": {}, "deveco": {},
 	"reasonix": {}, "dsh": {}, "kiro": {}, "antigravity": {}, "qoder": {},
 	"qoderclicn": {}, "traecli": {}, "mcode": {}, "dim": {}, "zeroclaw": {},
+	"superwagie": {},
 }
 
 // agentKindByCLIName 是 CLI 命令名 → 前端 kind 的映射。
@@ -87,6 +88,7 @@ var agentKindByCLIName = map[string]string{
 	// config.go 的候选清单和前端 kind 都有它 —— 这里补上，否则存量 copilot
 	// 节点永远拿不到图标。
 	"copilot": "copilot",
+	"superwagie": "superwagie",
 }
 
 // AgentKindForCLIName 把 CLI 命令名归一成前端 kind。
@@ -269,7 +271,7 @@ func IsRCUserNotFound(err error) bool {
 //
 // 用途有两个，都是「重跑要幂等」的前提：
 //  1. 已经是品牌头像（可能来自上一轮、也可能换了图）→ 允许再覆盖成当前目标；
-//  2. 别人家的 URL 一律不碰 —— 只认自己 base 下的 25 个固定文件名，
+//  2. 别人家的 URL 一律不碰 —— 只认自己 base 下的 26 个固定文件名，
 //     绝不用 `%agent%` 这类模糊匹配，否则会误伤用户自定义头像。
 func IsAgentPortraitURI(url string) bool {
 	stem := portraitFileStem(url)

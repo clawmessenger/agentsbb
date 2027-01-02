@@ -124,11 +124,11 @@ func TestIsAgentPortraitURI(t *testing.T) {
 	}
 }
 
-// 25 个 kind 必须每个都能出地址 —— 少一个就是某家 agent 永远换不上图。
+// 26 个 kind 必须每个都能出地址 —— 少一个就是某家 agent 永远换不上图。
 func TestAgentPortraitCoversEveryKind(t *testing.T) {
 	portraitTestClearEnv(t)
-	if len(agentPortraitKinds) != 25 {
-		t.Fatalf("agentPortraitKinds has %d kinds, want 25 (must match the web AGENT_LOGO_BY_KIND)", len(agentPortraitKinds))
+	if len(agentPortraitKinds) != 26 {
+		t.Fatalf("agentPortraitKinds has %d kinds, want 26 (must match the web AGENT_LOGO_BY_KIND)", len(agentPortraitKinds))
 	}
 	missing := make([]string, 0)
 	for kind := range agentPortraitKinds {

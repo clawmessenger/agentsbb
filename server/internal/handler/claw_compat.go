@@ -1431,6 +1431,41 @@ func (h *Handler) ClawDeviceBindAgents(w http.ResponseWriter, r *http.Request) {
 	clawJSON(w, 200, 200, "绑定成功", map[string]interface{}{"bound": results})
 }
 
+// ClawDeviceUnbind POST /api/claw/device/unbind —— 已配对设备用机器 device
+// credential 解绑本机全部 agent 节点并作废设备凭据（agentsbb unpair 调用）。
+// 认证方式与 /api/claw/device/bind-agents 相同；操作幂等，未配对的机器返回
+// 401，重复调用返回 200。
+func (h *Handler) ClawDeviceUnbind(w http.ResponseWriter, r *http.Request) {
+	if h.RongCloudNode == nil {
+		clawJSON(w, 503, 503, "RongCloud 集成未配置", nil)
+		return
+	}
+	var req struct {
+		NodeID       string `json:"nodeId"`
+		CredentialID string `json:"credentialId"`
+		Secret       string `json:"secret"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil || req.NodeID == "" || req.CredentialID == "" || req.Secret == "" {
+		clawJSON(w, 400, 400, "缺少设备凭据", nil)
+		return
+	}
+	h.clawAttachNodeClaimDB()
+	unbound, err := h.RongCloudNode.UnbindMachineByDeviceCredential(r.Context(), req.NodeID, req.CredentialID, req.Secret)
+	if err != nil {
+		if errors.Is(err, rongcloud.ErrInvalidDeviceCredential) {
+			clawJSON(w, 401, 401, "设备凭据无效", nil)
+			return
+		}
+		slog.Warn("claw: device unbind failed", "nodeId", req.NodeID, "error", err)
+		clawJSON(w, 500, 500, "解绑设备失败", nil)
+		return
+	}
+	if h.RongCloudNode != nil {
+		h.RongCloudNode.InvalidateNodeClaimants()
+	}
+	clawJSON(w, 200, 200, "设备已解绑", map[string]interface{}{"unbound": unbound})
+}
+
 // ClawDeviceHeartbeat POST /api/claw/device/heartbeat ���� agentsbb ���豸�Ĭ��
 // �豸ÿ 30s ��һ��֤������ƾ�ݣ�����ڴ�¼�������豸��ʱ״̬�� 90s ����ȡ
 func (h *Handler) ClawDeviceHeartbeat(w http.ResponseWriter, r *http.Request) {

@@ -1681,6 +1681,9 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	// agentsbb supervisor auto-binds its built-in ops agent on the paired
 	// machine via this device-credential-authenticated endpoint.
 	r.Post("/api/claw/device/bind-agents", h.ClawDeviceBindAgents)
+	// agentsbb unpair retires the whole machine with its device credential:
+	// unbind every bound agent node and void the enrolled device credential.
+	r.Post("/api/claw/device/unbind", h.ClawDeviceUnbind)
 	r.Post("/api/claw/device/heartbeat", h.ClawDeviceHeartbeat)
 	// agentsbb supervisor 轮询管理端下发的期望运行状态（启停）。走 HTTP 而不是
 	// IM：能真正拉起/杀掉 agent 的 supervisor 主进程不持有融云连接，且被停掉的子进程

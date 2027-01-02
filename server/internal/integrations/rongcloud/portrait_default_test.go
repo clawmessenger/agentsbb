@@ -260,6 +260,7 @@ func TestDefaultAgentNodePortraitUsesBrandArt(t *testing.T) {
 		{"kiro-cli", "kiro-256.png"},
 		{"agy", "antigravity-256.png"},
 		{"ops", "ops-256.png"},
+		{"superwagie", "superwagie-256.png"},
 	}
 	for _, tc := range cases {
 		want := AgentPortraitBaseURL + "/" + tc.file

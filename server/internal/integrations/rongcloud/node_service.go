@@ -2920,3 +2920,62 @@ func (s *NodeService) VerifyMachineDeviceCredential(ctx context.Context, machine
 	}
 	return machineNode, nil
 }
+
+// UnbindMachineByDeviceCredential lets a paired device retire itself with the
+// machine device credential (the same authentication the bind endpoint uses):
+// every bound agent node plus the per-machine infrastructure node is unbound
+// (friend edges dropped, local rows deleted) and the enrolled device credential
+// rows are marked deleted. The owner is derived from the claim projection, so
+// unclaimed machines still unbind cleanly. No RongCloud account is
+// deactivated: re-pairing reuses the same ids.
+func (s *NodeService) UnbindMachineByDeviceCredential(ctx context.Context, machineNodeIDText, credentialID, secret string) ([]string, error) {
+	if s.queries == nil {
+		return nil, errors.New("rongcloud: database not configured")
+	}
+	machineNode, err := s.VerifyMachineDeviceCredential(ctx, machineNodeIDText, credentialID, secret)
+	if err != nil {
+		return nil, err
+	}
+	machineID := machineNode.MachineID
+	if machineID == "" {
+		machineID = strings.TrimPrefix(machineNode.RongcloudUserID, "rc_node_")
+	}
+	if machineID == "" {
+		return nil, fmt.Errorf("rongcloud: machine node has no machine identity")
+	}
+	nodes, err := s.queries.ListRongCloudNodesByMachineID(ctx, machineID)
+	if err != nil {
+		return nil, fmt.Errorf("rongcloud: list machine nodes: %w", err)
+	}
+	owner := ""
+	if machineNode.ClaimedByUserID.Valid {
+		owner = strings.TrimSpace(machineNode.ClaimedByUserID.String)
+	}
+	if owner == "" {
+		for _, n := range nodes {
+			if n.ClaimedByUserID.Valid && strings.TrimSpace(n.ClaimedByUserID.String) != "" {
+				owner = strings.TrimSpace(n.ClaimedByUserID.String)
+				break
+			}
+		}
+	}
+	unbound := make([]string, 0, len(nodes))
+	for _, n := range nodes {
+		if err := s.UnbindNode(ctx, n, owner); err != nil {
+			return nil, fmt.Errorf("rongcloud: unbind node %s: %w", n.NodeID, err)
+		}
+		if n.NodeID != "" {
+			unbound = append(unbound, n.NodeID)
+		}
+	}
+	// Mark every enrolled device credential for this machine as deleted so the
+	// credential can never bind or fetch nodes again, even if the local
+	// credentials.json survived (a copied backup, a restored machine).
+	device, err := s.queries.GetRongCloudDeviceByNodeID(ctx, machineNode.ID)
+	if err == nil && device.CredentialID.Valid {
+		if err := s.queries.DeleteRongCloudDevice(ctx, device.ID); err != nil {
+			return nil, fmt.Errorf("rongcloud: delete device credential: %w", err)
+		}
+	}
+	return unbound, nil
+}
